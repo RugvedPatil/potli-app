@@ -1,0 +1,31 @@
+[workspace]
+members = ["core"]
+
+[package]
+name = "potli"
+version = "0.1.0"
+description = "Private, offline link stash"
+authors = ["Rugved"]
+edition = "2024"
+
+[lib]
+# The `_lib` suffix keeps the lib name distinct from the bin name (cargo issue 8519).
+name = "potli_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+[dependencies]
+potli-core = { path = "core" }
+tauri = { version = "=2.13.1", features = [] }
+tauri-plugin-opener = "=2.7.3"
+serde = { version = "=1.0.230", features = ["derive"] }
+
+# https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

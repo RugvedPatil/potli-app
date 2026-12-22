@@ -1,0 +1,75 @@
+/* Colours sampled from ui-renders/. System fonts only: no remote or bundled fonts. */
+:root {
+  --font: system-ui, -apple-system, Roboto, "Segoe UI", sans-serif;
+
+  --text-xs: 0.8125rem;
+  --text-sm: 0.9375rem;
+  --text-md: 1.0625rem;
+  --text-lg: 1.25rem;
+  --text-xl: 2.125rem;
+  --text-display: 3.25rem;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --gutter: 24px;
+  --radius: 6px;
+  --radius-sheet: 20px;
+  --touch: 48px;
+  --bar: 72px;
+
+  /* Light. */
+  color-scheme: light;
+  --bg: #f7f5f1;
+  --surface: #ffffff;
+  --surface-2: #ece9e3;
+  --field: #ffffff;
+  --text: #141414;
+  --muted: #6c6c70;
+  --faint: #a5a5a8;
+  --rule: #dedad2;
+  --accent: #e85a2c;
+  --on-accent: #1a0d07;
+  --danger: #c4372f;
+  --scrim: rgb(0 0 0 / 0.4);
+}
+
+/* Dark, chosen explicitly or by the system. Kept identical to the block below. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111111;
+  --surface: #1b1b1d;
+  --surface-2: #26262a;
+  --field: #131315;
+  --text: #f2f0eb;
+  --muted: #9a9aa0;
+  --faint: #6a6a70;
+  --rule: #2b2b2e;
+  --accent: #ff7a50;
+  --on-accent: #1a0d07;
+  --danger: #ff7b7b;
+  --scrim: rgb(0 0 0 / 0.6);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --bg: #111111;
+    --surface: #1b1b1d;
+    --surface-2: #26262a;
+    --field: #131315;
+    --text: #f2f0eb;
+    --muted: #9a9aa0;
+    --faint: #6a6a70;
+    --rule: #2b2b2e;
+    --accent: #ff7a50;
+    --on-accent: #1a0d07;
+    --danger: #ff7b7b;
+    --scrim: rgb(0 0 0 / 0.6);
+  }
+}

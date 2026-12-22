@@ -1,0 +1,260 @@
+use rusqlite::{Connection, Row, params};
+
+use crate::db::now;
+use crate::models::{Link, LinkUpdate, NewLink};
+use crate::validate::{self, MAX_NOTE, MAX_TITLE};
+
+const MAX_QUERY: usize = 200;
+const SEARCH_LIMIT: i64 = 100;
+use crate::{Error, Result};
+
+const SELECT: &str = "SELECT id, potli_id, url, title, note, price, done, position, created_at,
+        EXISTS(SELECT 1 FROM link_images i WHERE i.link_id = links.id)
+    FROM links";
+
+fn from_row(r: &Row) -> rusqlite::Result<Link> {
+    Ok(Link {
+        id: r.get(0)?,
+        potli_id: r.get(1)?,
+        url: r.get(2)?,
+        title: r.get(3)?,
+        note: r.get(4)?,
+        price: r.get(5)?,
+        done: r.get(6)?,
+        position: r.get(7)?,
+        created_at: r.get(8)?,
+        has_image: r.get(9)?,
+    })
+}
+
+pub fn list(conn: &Connection, potli_id: i64) -> Result<Vec<Link>> {
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT} WHERE potli_id = ?1 ORDER BY position, id"
+    ))?;
+    let rows = stmt.query_map(params![potli_id], from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn get(conn: &Connection, id: i64) -> Result<Link> {
+    let mut stmt = conn.prepare(&format!("{SELECT} WHERE id = ?1"))?;
+    match stmt.query_row(params![id], from_row) {
+        Ok(l) => Ok(l),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Err(Error::NotFound),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn add(conn: &Connection, input: &NewLink) -> Result<Link> {
+    let url = validate::url(&input.url)?;
+    let title = validate::optional("Title", input.title.as_deref(), MAX_TITLE)?;
+    let note = validate::optional("Note", input.note.as_deref(), MAX_NOTE)?;
+    let price = validate::price(input.price.as_deref())?;
+    require_potli(conn, input.potli_id)?;
+    conn.execute(
+        "INSERT INTO links (potli_id, url, title, note, price, position, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5,
+                 (SELECT COALESCE(MAX(position), -1) + 1 FROM links WHERE potli_id = ?1), ?6)",
+        params![input.potli_id, url, title, note, price, now()?],
+    )?;
+    get(conn, conn.last_insert_rowid())
+}
+
+pub fn update(conn: &Connection, id: i64, input: &LinkUpdate) -> Result<Link> {
+    let url = validate::url(&input.url)?;
+    let title = validate::optional("Title", input.title.as_deref(), MAX_TITLE)?;
+    let note = validate::optional("Note", input.note.as_deref(), MAX_NOTE)?;
+    let price = validate::price(input.price.as_deref())?;
+    require_potli(conn, input.potli_id)?;
+    // SET expressions read the old row, so `potli_id = ?6` in the CASE compares
+    // against where the link was: a moved link goes to the end of its new potli.
+    let n = conn.execute(
+        "UPDATE links SET url = ?1, title = ?2, note = ?3, price = ?4, done = ?5,
+            position = CASE WHEN potli_id = ?6 THEN position
+                ELSE (SELECT COALESCE(MAX(position), -1) + 1 FROM links WHERE potli_id = ?6) END,
+            potli_id = ?6
+         WHERE id = ?7",
+        params![url, title, note, price, input.done, input.potli_id, id],
+    )?;
+    if n == 0 {
+        return Err(Error::NotFound);
+    }
+    get(conn, id)
+}
+
+/// Case-insensitive substring match on title, URL and note, newest first.
+pub fn search(conn: &Connection, query: &str) -> Result<Vec<Link>> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    if q.chars().count() > MAX_QUERY {
+        return Err(Error::Invalid(format!(
+            "Search is longer than {MAX_QUERY} characters"
+        )));
+    }
+    // Escape LIKE wildcards so "50%" means the text, not a pattern.
+    let escaped = q
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let pattern = format!("%{escaped}%");
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT} WHERE title LIKE ?1 ESCAPE '\\' OR url LIKE ?1 ESCAPE '\\'
+            OR note LIKE ?1 ESCAPE '\\'
+         ORDER BY created_at DESC, id DESC LIMIT ?2"
+    ))?;
+    let rows = stmt.query_map(params![pattern, SEARCH_LIMIT], from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Checked up front so the user gets "not found" rather than a raw FK error.
+fn require_potli(conn: &Connection, potli_id: i64) -> Result<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM potlis WHERE id = ?1)",
+        params![potli_id],
+        |r| r.get(0),
+    )?;
+    if exists { Ok(()) } else { Err(Error::NotFound) }
+}
+
+pub fn set_done(conn: &Connection, id: i64, done: bool) -> Result<Link> {
+    let n = conn.execute(
+        "UPDATE links SET done = ?1 WHERE id = ?2",
+        params![done, id],
+    )?;
+    if n == 0 {
+        return Err(Error::NotFound);
+    }
+    get(conn, id)
+}
+
+pub fn delete(conn: &Connection, id: i64) -> Result<()> {
+    let n = conn.execute("DELETE FROM links WHERE id = ?1", params![id])?;
+    if n == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::open_in_memory;
+    use crate::potlis::INBOX_ID;
+
+    fn new(url: &str) -> NewLink {
+        NewLink {
+            potli_id: INBOX_ID,
+            url: url.into(),
+            title: Some(" Stay ".into()),
+            note: None,
+            price: None,
+        }
+    }
+
+    #[test]
+    fn add_list_done_delete() {
+        let conn = open_in_memory().unwrap();
+        let a = add(&conn, &new("https://a.com")).unwrap();
+        let b = add(&conn, &new("https://b.com")).unwrap();
+        assert_eq!(a.title.as_deref(), Some("Stay"));
+        assert_eq!((a.position, b.position), (0, 1));
+        assert_eq!(list(&conn, INBOX_ID).unwrap().len(), 2);
+        assert!(set_done(&conn, a.id, true).unwrap().done);
+        delete(&conn, a.id).unwrap();
+        assert_eq!(list(&conn, INBOX_ID).unwrap(), vec![b]);
+    }
+
+    #[test]
+    fn rejects_bad_url_and_saves_nothing() {
+        let conn = open_in_memory().unwrap();
+        assert!(matches!(
+            add(&conn, &new("javascript:alert(1)")),
+            Err(Error::Invalid(_))
+        ));
+        assert!(list(&conn, INBOX_ID).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_missing_potli() {
+        let conn = open_in_memory().unwrap();
+        let mut l = new("https://a.com");
+        l.potli_id = 999;
+        assert!(matches!(add(&conn, &l), Err(Error::NotFound)));
+    }
+
+    #[test]
+    fn missing_link_is_not_found() {
+        let conn = open_in_memory().unwrap();
+        assert!(matches!(set_done(&conn, 42, true), Err(Error::NotFound)));
+        assert!(matches!(delete(&conn, 42), Err(Error::NotFound)));
+    }
+
+    #[test]
+    fn update_edits_and_moves() {
+        let conn = open_in_memory().unwrap();
+        let goa = crate::potlis::create(
+            &conn,
+            &crate::models::NewPotli {
+                name: "Goa".into(),
+                emoji: None,
+                color: None,
+            },
+        )
+        .unwrap();
+        let a = add(&conn, &new("https://a.com")).unwrap();
+        let edit = LinkUpdate {
+            potli_id: goa.id,
+            url: "https://b.com".into(),
+            title: Some("B".into()),
+            note: Some("check rates".into()),
+            price: Some("1,799".into()),
+            done: true,
+        };
+        let b = update(&conn, a.id, &edit).unwrap();
+        assert_eq!(b.potli_id, goa.id);
+        assert_eq!(b.url, "https://b.com");
+        assert_eq!(b.price.as_deref(), Some("1799"));
+        assert!(b.done);
+        assert_eq!(b.position, 0);
+        assert!(list(&conn, INBOX_ID).unwrap().is_empty());
+    }
+
+    #[test]
+    fn update_rejects_bad_input_and_keeps_row() {
+        let conn = open_in_memory().unwrap();
+        let a = add(&conn, &new("https://a.com")).unwrap();
+        let mut edit = LinkUpdate {
+            potli_id: INBOX_ID,
+            url: "javascript:x".into(),
+            title: None,
+            note: None,
+            price: None,
+            done: false,
+        };
+        assert!(matches!(update(&conn, a.id, &edit), Err(Error::Invalid(_))));
+        edit.url = "https://a.com".into();
+        edit.potli_id = 999;
+        assert!(matches!(update(&conn, a.id, &edit), Err(Error::NotFound)));
+        assert_eq!(get(&conn, a.id).unwrap(), a);
+    }
+
+    #[test]
+    fn search_matches_title_url_note_and_escapes() {
+        let conn = open_in_memory().unwrap();
+        add(&conn, &new("https://airbnb.co.in/rooms/1")).unwrap();
+        let mut n = new("https://shop.com/x");
+        n.title = Some("50% off shirt".into());
+        add(&conn, &n).unwrap();
+        let mut m = new("https://maps.com");
+        m.note = Some("Scooter in Mapusa".into());
+        add(&conn, &m).unwrap();
+
+        assert_eq!(search(&conn, "AIRBNB").unwrap().len(), 1);
+        assert_eq!(search(&conn, "mapusa").unwrap().len(), 1);
+        assert_eq!(search(&conn, "50%").unwrap().len(), 1);
+        assert_eq!(search(&conn, "%").unwrap().len(), 1);
+        assert_eq!(search(&conn, "_").unwrap().len(), 0);
+        assert!(search(&conn, "  ").unwrap().is_empty());
+    }
+}
