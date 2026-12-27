@@ -7,10 +7,11 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.annotation.RequiresApi
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -24,9 +25,7 @@ import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
@@ -34,20 +33,21 @@ import javax.crypto.spec.SecretKeySpec
  *
  * One random 256-bit vault key encrypts every photo (AES-GCM, fresh nonce
  * each, the photo id bound in as associated data so files cannot be swapped).
- * That key is stored wrapped twice over: first by a key derived from the PIN
- * (PBKDF2), then by a key that lives in Android Keystore and never leaves it.
- * Opening needs both the PIN and this phone, so a copied file is useless and
- * a short PIN cannot be brute-forced off the device.
+ * That key is stored wrapped by a key in Android Keystore that the hardware
+ * will only use right after a strong fingerprint or the phone's own screen
+ * lock is confirmed. No app PIN: Android limits the attempts.
  *
  * Everything lives in noBackupFilesDir: Android's cloud backup and device
  * transfer skip it, so encrypted photos never leave the phone that can open
  * them. Decrypted bytes stay in memory; nothing plain is written to disk.
+ *
+ * Android 11+ only: older versions cannot offer fingerprint and screen lock
+ * in one prompt bound to a key.
  */
 class Vault(context: Context) {
   private val dir = File(context.noBackupFilesDir, "vault")
   private val itemsDir = File(dir, "items")
   private val keyFile = File(dir, "key.json")
-  private val attemptsFile = File(dir, "attempts.json")
   private val random = SecureRandom()
 
   // Raw bytes, not a SecretKeySpec, so lock() can overwrite them.
@@ -64,52 +64,53 @@ class Vault(context: Context) {
     return vaultKey != null
   }
 
+  /**
+   * Step one of setting up: a fresh vault key and a cipher that will wrap it
+   * once the user confirms. The cipher only works after the system prompt.
+   */
+  @RequiresApi(30)
+  fun beginSetUp(): Pair<Cipher, ByteArray> {
+    if (isSetUp()) throw IllegalStateException("The vault is already set up")
+    deleteKeystoreKey()
+    val cipher = Cipher.getInstance(GCM)
+    cipher.init(Cipher.ENCRYPT_MODE, createKeystoreKey())
+    return cipher to ByteArray(32).also(random::nextBytes)
+  }
+
+  /** Step two, after the prompt succeeded with `cipher`. */
   @Synchronized
-  fun setUp(pin: String) {
-    checkPin(pin)
-    if (isSetUp()) throw IllegalStateException("The vault already has a PIN")
+  fun finishSetUp(cipher: Cipher, key: ByteArray) {
+    cipher.updateAAD(KEY_AAD)
+    val wrapped = cipher.iv + cipher.doFinal(key)
     itemsDir.mkdirs()
-    val key = ByteArray(32).also(random::nextBytes)
-    val salt = ByteArray(16).also(random::nextBytes)
-    val (kdf, iterations) = kdfForDevice()
-    val inner = seal(SecretKeySpec(derive(pin, salt, kdf, iterations), "AES"), key, KEY_AAD)
-    val outer = seal(keystoreKey(create = true), inner, KEY_AAD)
-    val json = JSONObject()
-      .put("v", 1)
-      .put("kdf", kdf)
-      .put("iterations", iterations)
-      .put("salt", b64(salt))
-      .put("wrapped", b64(outer))
+    val json = JSONObject().put("v", KEY_FORMAT).put("wrapped", b64(wrapped))
     writeAtomic(keyFile, json.toString().toByteArray())
-    attemptsFile.delete()
     open(key)
   }
 
-  data class UnlockResult(val ok: Boolean, val waitSeconds: Long, val triesLeft: Int)
+  /** A cipher ready to unwrap the vault key once the user confirms. */
+  fun beginUnlock(): Cipher {
+    val json = JSONObject(String(keyFile.readBytes()))
+    if (json.optInt("v") != KEY_FORMAT) throw IllegalStateException(UNREADABLE)
+    val wrapped = b64(json.getString("wrapped"))
+    val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+    val key = ks.getKey(ALIAS, null) as? SecretKey ?: throw IllegalStateException(UNREADABLE)
+    val cipher = Cipher.getInstance(GCM)
+    try {
+      cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, wrapped, 0, NONCE_BYTES))
+    } catch (e: KeyPermanentlyInvalidatedException) {
+      // Android destroys the key when the screen lock is removed.
+      throw IllegalStateException(UNREADABLE)
+    }
+    return cipher
+  }
 
   @Synchronized
-  fun unlock(pin: String): UnlockResult {
-    val wait = waitSeconds()
-    if (wait > 0) return UnlockResult(false, wait, 0)
+  fun finishUnlock(cipher: Cipher) {
     val json = JSONObject(String(keyFile.readBytes()))
-    val inner = try {
-      unseal(keystoreKey(create = false), b64(json.getString("wrapped")), KEY_AAD)
-    } catch (e: Exception) {
-      throw IllegalStateException("This phone can no longer open the vault key")
-    }
-    val pinKey = derive(
-      pin,
-      b64(json.getString("salt")),
-      json.getString("kdf"),
-      json.getInt("iterations"),
-    )
-    return try {
-      open(unseal(SecretKeySpec(pinKey, "AES"), inner, KEY_AAD))
-      attemptsFile.delete()
-      UnlockResult(true, 0, FREE_TRIES)
-    } catch (e: AEADBadTagException) {
-      UnlockResult(false, recordFailure(), maxOf(0, FREE_TRIES - failures()))
-    }
+    val wrapped = b64(json.getString("wrapped"))
+    cipher.updateAAD(KEY_AAD)
+    open(cipher.doFinal(wrapped, NONCE_BYTES, wrapped.size - NONCE_BYTES))
   }
 
   fun lock() {
@@ -117,19 +118,12 @@ class Vault(context: Context) {
     vaultKey = null
   }
 
-  /** Seconds before another PIN may be tried; 0 if now. */
-  fun waitSeconds(): Long {
-    val until = readAttempts().optLong("until", 0)
-    return maxOf(0, (until - System.currentTimeMillis() + 999) / 1000)
-  }
-
-  /** Forgotten PIN: everything goes, there is no way back in. */
+  /** Everything goes, key included; there is no way back in. */
   @Synchronized
   fun erase() {
     lock()
     dir.deleteRecursively()
-    val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-    if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS)
+    deleteKeystoreKey()
   }
 
   fun touch() {
@@ -169,9 +163,30 @@ class Vault(context: Context) {
   /** `kind`: FULL or THUMB. Fails if locked, missing or tampered with. */
   fun read(id: String, kind: String): ByteArray {
     val key = requireKey()
-    val raw = file(id, kind).readBytes()
+    val target = file(id, kind)
+    val raw = target.readBytes()
     if (raw.isEmpty() || raw[0] != FORMAT) throw IllegalStateException("Unknown vault file")
-    return unseal(key, raw.copyOfRange(1, raw.size), aad(id, kind))
+    val blob = raw.copyOfRange(1, raw.size)
+    return try {
+      unseal(key, blob, aad(id, kind))
+    } catch (e: AEADBadTagException) {
+      rescue(target, blob, id, kind, key)
+    }
+  }
+
+  /**
+   * Photos moved in right after setup on the 27 Dec 2026 test build were
+   * encrypted with an all-zero key. Open them with that key once and
+   * re-encrypt with the real one, so nothing the user moved in is lost.
+   */
+  private fun rescue(target: File, blob: ByteArray, id: String, kind: String, key: SecretKeySpec): ByteArray {
+    val plain = try {
+      unseal(SecretKeySpec(ByteArray(32), "AES"), blob, aad(id, kind))
+    } catch (e: AEADBadTagException) {
+      throw IllegalStateException("This photo could not be decrypted")
+    }
+    writeAtomic(target, byteArrayOf(FORMAT) + seal(key, plain, aad(id, kind)))
+    return plain
   }
 
   /** A picture the WebView can draw: the original if it is a web format. */
@@ -197,9 +212,11 @@ class Vault(context: Context) {
     return SecretKeySpec(key, "AES")
   }
 
+  // A private copy: callers may wipe their array, and that must never wipe
+  // the live key (the 27 Dec bug that encrypted photos with zeros).
   private fun open(key: ByteArray) {
     lock()
-    vaultKey = key
+    vaultKey = key.copyOf()
     touch()
   }
 
@@ -219,29 +236,8 @@ class Vault(context: Context) {
     }
   }
 
-  private fun failures() = readAttempts().optInt("fails", 0)
-
-  /** Counts a wrong PIN; from the sixth on, each costs a doubling wait. */
-  private fun recordFailure(): Long {
-    val fails = failures() + 1
-    val waitMs = if (fails > FREE_TRIES) {
-      minOf(MAX_WAIT_MS, BASE_WAIT_MS shl minOf(20, fails - FREE_TRIES - 1))
-    } else 0L
-    val json = JSONObject().put("fails", fails).put("until", System.currentTimeMillis() + waitMs)
-    writeAtomic(attemptsFile, json.toString().toByteArray())
-    return (waitMs + 999) / 1000
-  }
-
-  private fun readAttempts(): JSONObject = try {
-    JSONObject(String(attemptsFile.readBytes()))
-  } catch (e: Exception) {
-    JSONObject()
-  }
-
-  private fun keystoreKey(create: Boolean): SecretKey {
-    val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-    (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
-    if (!create) throw IllegalStateException("Vault key missing")
+  @RequiresApi(30)
+  private fun createKeystoreKey(): SecretKey {
     val spec = KeyGenParameterSpec.Builder(
       ALIAS,
       KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
@@ -249,13 +245,27 @@ class Vault(context: Context) {
       .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
       .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
       .setKeySize(256)
+      .setUserAuthenticationRequired(true)
+      // 0: every use needs a fresh confirmation, bound to that one operation.
+      .setUserAuthenticationParameters(
+        0,
+        KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
+      )
+      // Adding a finger needs the phone's PIN, which opens the vault anyway;
+      // the default would wipe every photo the day a finger is added.
+      .setInvalidatedByBiometricEnrollment(false)
       .build()
     return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
       .apply { init(spec) }
       .generateKey()
   }
 
-  // The provider picks the nonce (Keystore insists on it); it is stored in front.
+  private fun deleteKeystoreKey() {
+    val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+    if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS)
+  }
+
+  // The provider picks the nonce; it is stored in front.
   private fun seal(key: java.security.Key, plain: ByteArray, aad: ByteArray): ByteArray {
     val cipher = Cipher.getInstance(GCM)
     cipher.init(Cipher.ENCRYPT_MODE, key)
@@ -273,29 +283,6 @@ class Vault(context: Context) {
     return cipher.doFinal(blob, NONCE_BYTES, blob.size - NONCE_BYTES)
   }
 
-  private fun derive(pin: String, salt: ByteArray, kdf: String, iterations: Int): ByteArray {
-    if (kdf !in KDFS || iterations < 10_000) throw IllegalStateException("Unknown vault key format")
-    val spec = PBEKeySpec(pin.toCharArray(), salt, iterations, 256)
-    try {
-      return SecretKeyFactory.getInstance(kdf).generateSecret(spec).encoded
-    } finally {
-      spec.clearPassword()
-    }
-  }
-
-  // HmacSHA256 arrived in Android 8; older phones get SHA1 with more rounds.
-  private fun kdfForDevice() = if (Build.VERSION.SDK_INT >= 26) {
-    "PBKDF2WithHmacSHA256" to 210_000
-  } else {
-    "PBKDF2WithHmacSHA1" to 400_000
-  }
-
-  private fun checkPin(pin: String) {
-    if (pin.length !in 4..8 || pin.any { it !in '0'..'9' }) {
-      throw IllegalArgumentException("The PIN must be 4 to 8 digits")
-    }
-  }
-
   private fun writeAtomic(target: File, bytes: ByteArray) {
     target.parentFile?.mkdirs()
     val tmp = File(target.parentFile, "${target.name}.tmp")
@@ -308,22 +295,21 @@ class Vault(context: Context) {
 
   companion object {
     const val LOCKED = "The vault is locked"
+    const val UNREADABLE =
+      "This phone can no longer open the vault (was the screen lock removed?). Erase it to start again."
     const val FULL = "full"
     const val THUMB = "thumb"
     const val MAX_PHOTO_BYTES = 64 * 1024 * 1024L
     private const val FORMAT: Byte = 1
+    private const val KEY_FORMAT = 2
     private const val KEYSTORE = "AndroidKeyStore"
     private const val ALIAS = "potli_vault"
     private const val GCM = "AES/GCM/NoPadding"
     private const val NONCE_BYTES = 12
-    private const val FREE_TRIES = 5
-    private const val BASE_WAIT_MS = 30_000L
-    private const val MAX_WAIT_MS = 60 * 60_000L
     private const val IDLE_MS = 2 * 60_000L
     private const val THUMB_SIDE = 360
     private const val VIEW_SIDE = 2048
     private val KEY_AAD = "potli-vault:key:v1".toByteArray()
-    private val KDFS = setOf("PBKDF2WithHmacSHA256", "PBKDF2WithHmacSHA1")
     private val WEB_MIMES = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
 
     private fun aad(id: String, kind: String) = "potli-vault:$id:$kind".toByteArray()

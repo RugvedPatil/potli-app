@@ -1,6 +1,7 @@
 package com.zenith.potli
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -10,9 +11,12 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Base64
@@ -20,6 +24,7 @@ import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.IntentSenderRequest
+import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
@@ -31,6 +36,7 @@ import app.tauri.plugin.Plugin
 import java.io.File
 import java.io.InputStream
 import java.util.UUID
+import javax.crypto.Cipher
 
 /**
  * Potli's only native code: the Android pieces a WebView cannot reach.
@@ -219,30 +225,95 @@ class PotliPlugin(private val activity: Activity) : Plugin(activity) {
 
   @Command
   fun vaultState(invoke: Invoke) {
+    val keyguard = activity.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
     invoke.resolve(
       JSObject()
+        .put("supported", Build.VERSION.SDK_INT >= 30)
+        .put("deviceSecure", keyguard.isDeviceSecure)
         .put("setUp", vault.isSetUp())
         .put("unlocked", vault.isUnlocked())
-        .put("waitSeconds", vault.waitSeconds())
     )
   }
 
+  /** Creates the vault key after a fingerprint or screen-lock check. Resolves `{ok}`. */
   @Command
   fun vaultSetUp(invoke: Invoke) {
-    val pin = invoke.getArgs().getString("pin", "") ?: ""
-    background(invoke) {
-      vault.setUp(pin)
-      invoke.resolve()
+    if (Build.VERSION.SDK_INT < 30) {
+      invoke.reject(NEEDS_ANDROID_11)
+      return
     }
+    val (cipher, key) = try {
+      vault.beginSetUp()
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "Could not set up the vault")
+      return
+    }
+    confirm(invoke, cipher, "Turn on the photo vault") { vault.finishSetUp(it, key) }
   }
 
+  /** Opens the vault after a fingerprint or screen-lock check. Resolves `{ok}`. */
   @Command
   fun vaultUnlock(invoke: Invoke) {
-    val pin = invoke.getArgs().getString("pin", "") ?: ""
-    background(invoke) {
-      val r = vault.unlock(pin)
-      invoke.resolve(
-        JSObject().put("ok", r.ok).put("waitSeconds", r.waitSeconds).put("triesLeft", r.triesLeft)
+    if (Build.VERSION.SDK_INT < 30) {
+      invoke.reject(NEEDS_ANDROID_11)
+      return
+    }
+    val cipher = try {
+      vault.beginUnlock()
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: Vault.UNREADABLE)
+      return
+    }
+    confirm(invoke, cipher, "Unlock the photo vault") { vault.finishUnlock(it) }
+  }
+
+  /**
+   * The system prompt: strong fingerprint or face, or the phone's PIN,
+   * pattern or password. The key only works with the cipher it approves.
+   * Cancelling resolves `{ok: false}`; failures reject with Android's text.
+   */
+  @RequiresApi(30)
+  private fun confirm(invoke: Invoke, cipher: Cipher, title: String, done: (Cipher) -> Unit) {
+    activity.runOnUiThread {
+      vault.away = true
+      val prompt = BiometricPrompt.Builder(activity)
+        .setTitle(title)
+        .setSubtitle("Use your fingerprint or screen lock")
+        .setAllowedAuthenticators(
+          BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        )
+        .build()
+      prompt.authenticate(
+        BiometricPrompt.CryptoObject(cipher),
+        CancellationSignal(),
+        activity.mainExecutor,
+        object : BiometricPrompt.AuthenticationCallback() {
+          override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+            vault.away = false
+            val approved = result.cryptoObject?.cipher
+            if (approved == null) {
+              invoke.reject("The phone did not approve the vault key")
+              return
+            }
+            background(invoke) {
+              done(approved)
+              invoke.resolve(JSObject().put("ok", true))
+            }
+          }
+
+          override fun onAuthenticationError(code: Int, message: CharSequence) {
+            vault.away = false
+            when (code) {
+              // No negative button: the screen-lock option takes its place.
+              BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED,
+              BiometricPrompt.BIOMETRIC_ERROR_CANCELED ->
+                invoke.resolve(JSObject().put("ok", false))
+              else -> invoke.reject(message.toString())
+            }
+          }
+          // A single unrecognised finger: the prompt stays up and says so.
+        },
       )
     }
   }
@@ -547,6 +618,7 @@ class PotliPlugin(private val activity: Activity) : Plugin(activity) {
     private const val MAX_IMAGE_BYTES = 1024 * 1024L
     private const val MAX_DOCUMENT_BYTES = 32 * 1024 * 1024L
     private const val MAX_VAULT_IMPORT = 50
+    private const val NEEDS_ANDROID_11 = "The photo vault needs Android 11 or newer"
   }
 }
 

@@ -54,7 +54,7 @@ export default function Vault() {
     setState((s) => (s ? { ...s, unlocked: false } : s));
   };
 
-  /** Runs a vault call; a locked answer shows the PIN pad instead of an error. */
+  /** Runs a vault call; a locked answer shows the unlock button instead of an error. */
   async function attempt<T>(action: () => Promise<T>): Promise<T | undefined> {
     try {
       return await action();
@@ -66,10 +66,17 @@ export default function Vault() {
     }
   }
 
+  // Prompt straight away the first time the screen finds the vault locked.
+  let prompted = false;
+
   const refresh = async () => {
     const s = await attempt(vaultState);
     if (!s) return;
     setState(s);
+    if (s.supported && s.setUp && !s.unlocked && !prompted) {
+      prompted = true;
+      void unlock();
+    }
     if (s.unlocked) {
       const list = await attempt(vaultList);
       if (list) setItems(list);
@@ -107,6 +114,27 @@ export default function Vault() {
     void vaultLock().catch(() => undefined);
     void vaultSecure(false).catch(() => undefined);
   });
+
+  /** Runs the system prompt; `action` resolves false when it was cancelled. */
+  const prompt = async (action: () => Promise<boolean>) => {
+    if (busy()) return;
+    setBusy(true);
+    const ok = await attempt(action);
+    setBusy(false);
+    if (ok) {
+      await refresh();
+      nudge();
+    }
+  };
+  const setUp = () => prompt(vaultSetUp);
+  const unlock = () => prompt(vaultUnlock);
+
+  const erase = async () => {
+    const ok = await attempt(() => vaultErase().then(() => true));
+    if (!ok) return;
+    showNotice("Vault erased");
+    await refresh();
+  };
 
   const moveIn = async () => {
     if (busy()) return;
@@ -156,17 +184,39 @@ export default function Vault() {
       <hr class="rule" />
 
       <Switch>
+        <Match when={state() && !state()?.supported}>
+          <p class="vault-note">The photo vault needs Android 11 or newer.</p>
+        </Match>
+        <Match when={state() && !state()?.deviceSecure}>
+          <p class="vault-note">
+            Set a screen lock (fingerprint, PIN or pattern) in your phone's settings first. The
+            vault opens with it.
+          </p>
+        </Match>
         <Match when={state() && !state()?.setUp}>
-          <SetPin onDone={() => void refresh()} />
+          <p class="vault-note">
+            Photos you move here are encrypted and deleted from your gallery. They open only with
+            your fingerprint or this phone's screen lock.
+          </p>
+          <p class="vault-note warn">
+            If you ever turn off the phone's screen lock, Android destroys the vault key and these
+            photos are gone for good.
+          </p>
+          <button type="button" class="vault-unlock" disabled={busy()} onClick={() => void setUp()}>
+            <Icon name="fingerprint" /> Turn on the vault
+          </button>
         </Match>
         <Match when={state()?.setUp && !state()?.unlocked}>
-          <Unlock
-            initialWait={state()?.waitSeconds ?? 0}
-            onUnlocked={() => {
-              void refresh().then(nudge);
-            }}
-            onErased={() => void refresh()}
-          />
+          <button type="button" class="vault-unlock" disabled={busy()} onClick={() => void unlock()}>
+            <Icon name="fingerprint" /> Unlock
+          </button>
+          <ConfirmButton
+            class="text-btn vault-erase"
+            confirm={<>Tap again to delete every vault photo</>}
+            onConfirm={() => void erase()}
+          >
+            Can't unlock? Erase the vault
+          </ConfirmButton>
         </Match>
         <Match when={state()?.unlocked}>
           <Show
@@ -190,7 +240,7 @@ export default function Vault() {
             </ul>
           </Show>
           <p class="footnote">
-            Only this phone, with your PIN, can open these photos. They are not in backups. Cloud
+            Only this phone, with your fingerprint or screen lock, can open these photos. They are not in backups. Cloud
             copies (Google Photos) and the gallery's recycle bin are not touched by Potli.
           </p>
           <div class="action-bar fixed">
@@ -244,177 +294,12 @@ function importText(r: VaultImport): string {
 
 function VaultThumb(props: { load: () => Promise<string>; class?: string }) {
   const [url] = createResource(props.load);
+  // Reading an errored resource throws into the app's error screen; a photo
+  // that will not open should only leave a blank tile.
+  const ready = () => (url.state === "ready" ? url() : undefined);
   return (
-    <Show when={url()} fallback={<span class={`vault-placeholder ${props.class ?? ""}`} />}>
+    <Show when={ready()} fallback={<span class={`vault-placeholder ${props.class ?? ""}`} />}>
       {(src) => <img class={props.class} src={src()} alt="" draggable={false} />}
     </Show>
-  );
-}
-
-function SetPin(props: { onDone: () => void }) {
-  const [first, setFirst] = createSignal<string | null>(null);
-  const [error, setError] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-
-  const submit = async (pin: string) => {
-    const chosen = first();
-    if (chosen === null) {
-      setFirst(pin);
-      setError("");
-      return;
-    }
-    if (chosen !== pin) {
-      setFirst(null);
-      setError("The PINs did not match. Start again.");
-      return;
-    }
-    setBusy(true);
-    try {
-      await vaultSetUp(pin);
-      props.onDone();
-    } catch (e) {
-      setFirst(null);
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <>
-      <p class="vault-note">
-        Photos you move here are encrypted and deleted from your gallery. If you forget the PIN,
-        nobody can open them again, not even you.
-      </p>
-      <PinPad
-        title={first() === null ? "Choose a 4 to 8 digit PIN" : "Enter it again"}
-        error={error()}
-        disabled={busy()}
-        onSubmit={(pin) => void submit(pin)}
-      />
-    </>
-  );
-}
-
-function Unlock(props: { initialWait: number; onUnlocked: () => void; onErased: () => void }) {
-  const [wait, setWait] = createSignal(props.initialWait);
-  const [error, setError] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-
-  const tick = setInterval(() => setWait((w) => Math.max(0, w - 1)), 1000);
-  onCleanup(() => clearInterval(tick));
-
-  const submit = async (pin: string) => {
-    setBusy(true);
-    try {
-      const r = await vaultUnlock(pin);
-      if (r.ok) {
-        props.onUnlocked();
-        return;
-      }
-      setWait(r.waitSeconds);
-      setError(
-        r.waitSeconds > 0
-          ? "Too many wrong PINs."
-          : r.triesLeft > 0
-            ? `Wrong PIN. ${plural(r.triesLeft, "try", "tries")} before a wait.`
-            : "Wrong PIN.",
-      );
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const erase = async () => {
-    try {
-      await vaultErase();
-      showNotice("Vault erased");
-      props.onErased();
-    } catch (e) {
-      showError(errorMessage(e));
-    }
-  };
-
-  return (
-    <>
-      <PinPad
-        title={wait() > 0 ? `Try again in ${wait()} s` : "Enter your PIN"}
-        error={error()}
-        disabled={busy() || wait() > 0}
-        onSubmit={(pin) => void submit(pin)}
-      />
-      <ConfirmButton
-        class="text-btn vault-erase"
-        confirm={<>Tap again to delete every vault photo</>}
-        onConfirm={() => void erase()}
-      >
-        Forgot the PIN? Erase the vault
-      </ConfirmButton>
-    </>
-  );
-}
-
-// Own keypad rather than a text field: no keyboard app, autofill or
-// suggestion strip ever sees the PIN.
-function PinPad(props: {
-  title: string;
-  error: string;
-  disabled: boolean;
-  onSubmit: (pin: string) => void;
-}) {
-  const [pin, setPin] = createSignal("");
-  const press = (d: string) => {
-    if (!props.disabled && pin().length < 8) setPin((p) => p + d);
-  };
-  const submit = () => {
-    if (props.disabled || pin().length < 4) return;
-    const value = pin();
-    setPin("");
-    props.onSubmit(value);
-  };
-  return (
-    <section class="pin">
-      <h2 class="pin-title">{props.title}</h2>
-      <div class="pin-dots" aria-label={`${pin().length} digits entered`}>
-        <For each={Array.from({ length: Math.max(4, pin().length) })}>
-          {(_, i) => <span class="pin-dot" classList={{ filled: i() < pin().length }} />}
-        </For>
-      </div>
-      <p class="pin-error" role="alert">
-        {props.error}
-      </p>
-      <div class="pin-keys">
-        <For each={["1", "2", "3", "4", "5", "6", "7", "8", "9"]}>
-          {(d) => (
-            <button type="button" class="pin-key" disabled={props.disabled} onClick={() => press(d)}>
-              {d}
-            </button>
-          )}
-        </For>
-        <button
-          type="button"
-          class="pin-key"
-          aria-label="Delete digit"
-          disabled={props.disabled || pin().length === 0}
-          onClick={() => setPin((p) => p.slice(0, -1))}
-        >
-          <Icon name="backspace" />
-        </button>
-        <button type="button" class="pin-key" disabled={props.disabled} onClick={() => press("0")}>
-          0
-        </button>
-        <button
-          type="button"
-          class="pin-key primary"
-          aria-label="Done"
-          disabled={props.disabled || pin().length < 4}
-          onClick={submit}
-        >
-          <Icon name="check" />
-        </button>
-      </div>
-    </section>
   );
 }

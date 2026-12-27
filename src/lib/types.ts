@@ -105,15 +105,12 @@ export interface VaultItem {
 }
 
 export interface VaultState {
+  /** Android 11 or newer. */
+  supported: boolean;
+  /** The phone has a screen lock; the vault key needs one. */
+  deviceSecure: boolean;
   setUp: boolean;
   unlocked: boolean;
-  waitSeconds: number;
-}
-
-export interface UnlockResult {
-  ok: boolean;
-  waitSeconds: number;
-  triesLeft: number;
 }
 
 export interface VaultImport {

@@ -1,6 +1,6 @@
 //! The photo vault. Kotlin holds the keys and the encrypted files; SQLite
-//! holds only facts about each photo. Every call asks Kotlin first, so a
-//! locked vault answers nothing.
+//! holds only facts about each photo. Opening it takes the phone's own
+//! fingerprint or screen lock; there is no app PIN to check here.
 
 use potli_core::Error;
 use potli_core::vault::{self, VaultItem};
@@ -18,17 +18,17 @@ const LOCKED: &str = "The vault is locked";
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultState {
+    /// Android 11 or newer.
+    pub supported: bool,
+    /// A screen lock is set; without one the key cannot exist.
+    pub device_secure: bool,
     pub set_up: bool,
     pub unlocked: bool,
-    pub wait_seconds: u64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UnlockResult {
-    pub ok: bool,
-    pub wait_seconds: u64,
-    pub tries_left: u32,
+#[derive(Deserialize)]
+struct OkReply {
+    ok: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -58,14 +58,6 @@ struct DataReply {
     data: String,
 }
 
-fn check_pin(pin: &str) -> Result<(), Error> {
-    if (4..=8).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit()) {
-        Ok(())
-    } else {
-        Err(Error::Invalid("The PIN must be 4 to 8 digits".into()))
-    }
-}
-
 async fn require_unlocked(app: &AppHandle) -> Result<(), Error> {
     let s: VaultState = native::call(app, "vaultState", json!({})).await?;
     if s.unlocked {
@@ -80,17 +72,18 @@ pub async fn vault_state(app: AppHandle) -> Result<VaultState, Error> {
     native::call(&app, "vaultState", json!({})).await
 }
 
+/// Shows the system prompt. False if the user cancelled it.
 #[tauri::command]
-pub async fn vault_set_up(app: AppHandle, pin: String) -> Result<(), Error> {
-    check_pin(&pin)?;
-    native::call::<Value>(&app, "vaultSetUp", json!({ "pin": pin })).await?;
-    Ok(())
+pub async fn vault_set_up(app: AppHandle) -> Result<bool, Error> {
+    let r: OkReply = native::call(&app, "vaultSetUp", json!({})).await?;
+    Ok(r.ok)
 }
 
+/// Shows the system prompt. False if the user cancelled it.
 #[tauri::command]
-pub async fn vault_unlock(app: AppHandle, pin: String) -> Result<UnlockResult, Error> {
-    check_pin(&pin)?;
-    native::call(&app, "vaultUnlock", json!({ "pin": pin })).await
+pub async fn vault_unlock(app: AppHandle) -> Result<bool, Error> {
+    let r: OkReply = native::call(&app, "vaultUnlock", json!({})).await?;
+    Ok(r.ok)
 }
 
 #[tauri::command]
@@ -199,7 +192,8 @@ pub async fn vault_delete(
     Ok(())
 }
 
-/// Forgotten PIN: deletes every vault photo and the key. No way back.
+/// Deletes every vault photo and the key, e.g. after the screen lock was
+/// removed and Android destroyed the key. No way back.
 #[tauri::command]
 pub async fn vault_erase(app: AppHandle, state: State<'_, AppState>) -> Result<(), Error> {
     native::call::<Value>(&app, "vaultErase", json!({})).await?;

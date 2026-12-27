@@ -23,7 +23,9 @@ const paths = {
       <path d="M8 11V8a4 4 0 0 1 8 0v3" />
     </>
   ),
-  backspace: () => <path d="M9 6h11v12H9l-6-6 6-6Zm3 3 5 6m0-6-5 6" />,
+  fingerprint: () => (
+    <path d="M7.5 5.5A8 8 0 0 1 20 12v1M4 12a8 8 0 0 1 1.2-4.2M8 12a4 4 0 0 1 8 0v1.5a9 9 0 0 1-1.5 5M12 12v2a12 12 0 0 1-2.5 7M4.5 16a12 12 0 0 0 .5-4M17.5 18.5a13 13 0 0 0 .5-2.5" />
+  ),
   download: () => <path d="M12 4v11m-5-5 5 5 5-5M5 20h14" />,
   more: () => (
     <g fill="currentColor" stroke="none">

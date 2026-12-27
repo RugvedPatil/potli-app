@@ -4,7 +4,6 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
-  UnlockResult,
   VaultImport,
   VaultItem,
   VaultState,
@@ -104,8 +103,9 @@ export function errorMessage(e: unknown): string {
 }
 
 export const vaultState = () => invoke<VaultState>("vault_state");
-export const vaultSetUp = (pin: string) => invoke<void>("vault_set_up", { pin });
-export const vaultUnlock = (pin: string) => invoke<UnlockResult>("vault_unlock", { pin });
+/** Both show the system fingerprint / screen-lock prompt; false if cancelled. */
+export const vaultSetUp = () => invoke<boolean>("vault_set_up");
+export const vaultUnlock = () => invoke<boolean>("vault_unlock");
 export const vaultLock = () => invoke<void>("vault_lock");
 export const vaultSecure = (on: boolean) => invoke<void>("vault_secure", { on });
 export const vaultList = () => invoke<VaultItem[]>("vault_list");
