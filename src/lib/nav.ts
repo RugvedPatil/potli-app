@@ -5,18 +5,25 @@
 // `back()`, never the layer's close function directly. That keeps history
 // and the stack in step.
 import { createSignal } from "solid-js";
+import type { Link } from "./types";
 
 export type Screen =
   | { name: "home" }
-  | { name: "potli"; id: number }
+  /** `itemId` opens the gallery with that item selected (from search). */
+  | { name: "potli"; id: number; itemId?: number }
   | { name: "search" }
   | { name: "settings" }
   | { name: "previews" }
   | { name: "backup" }
-  | { name: "vault" }
   /** New link form; `url` and `title` arrive from Share → Potli. */
-  | { name: "new-link"; potliId: number; url?: string; title?: string }
+  | { name: "new-link"; potliId: number; groupId?: number | null; url?: string; title?: string }
+  /** Photo and Text note screens: `item` set edits it, unset adds one. */
+  | { name: "photo"; potliId: number; groupId: number | null; item?: Link }
+  | { name: "note"; potliId: number; groupId: number | null; item?: Link }
   | { name: "rearrange"; potliId: number }
+  | { name: "potli-settings"; potliId: number }
+  | { name: "groups"; potliId: number }
+  | { name: "lock-potli"; potliId: number }
   | { name: "rearrange-potlis" };
 
 const [stack, setStack] = createSignal<Screen[]>([{ name: "home" }]);

@@ -1,5 +1,5 @@
 import { Show, onCleanup } from "solid-js";
-import { domain, priceText } from "../lib/format";
+import { domain, itemLabel, priceText } from "../lib/format";
 import type { Link } from "../lib/types";
 import Icon from "./Icon";
 import Thumb from "./Thumb";
@@ -77,9 +77,9 @@ export default function LinkRow(props: {
           </Show>
         </span>
         <span class="link-text">
-          <span class="link-title">{props.link.title ?? domain(props.link.url)}</span>
+          <span class="link-title">{itemLabel(props.link)}</span>
           <span class="link-domain">
-            {domain(props.link.url)}
+            {props.link.kind === "link" ? domain(props.link.url) : props.link.kind === "photo" ? "Photo" : "Note"}
             {props.context ? ` · ${props.context}` : ""}
           </span>
         </span>

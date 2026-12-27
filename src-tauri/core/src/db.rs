@@ -13,6 +13,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/003_groups.sql"),
     include_str!("../../migrations/004_vault.sql"),
     include_str!("../../migrations/005_items.sql"),
+    include_str!("../../migrations/006_potli_settings.sql"),
+    include_str!("../../migrations/007_locks.sql"),
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -26,7 +28,13 @@ pub fn open_in_memory() -> Result<Connection> {
 }
 
 fn prepare(mut conn: Connection) -> Result<Connection> {
-    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    // secure_delete zeroes freed pages, so text a lock replaced is not left
+    // in the file. temp_store keeps sorts and VACUUM's copy in memory, never
+    // in a temp file. The journal stays the default rollback journal, which
+    // is deleted after each commit (no WAL holding old pages).
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; PRAGMA temp_store = MEMORY;",
+    )?;
     // The pragma is a silent no-op inside a transaction or on builds without
     // FK support, so check it really took.
     let on: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;

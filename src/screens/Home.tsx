@@ -2,6 +2,7 @@ import { For, Show, createMemo, createResource, createSignal } from "solid-js";
 import { INBOX_ID, createPotli, listPotlis } from "../lib/api";
 import { go } from "../lib/nav";
 import { revision, run } from "../lib/store";
+import AddSheet from "../components/AddSheet";
 import Icon from "../components/Icon";
 import Logo from "../components/Logo";
 import Totals from "../components/Totals";
@@ -9,6 +10,7 @@ import Totals from "../components/Totals";
 export default function Home() {
   const [potlis] = createResource(revision, listPotlis);
   const [adding, setAdding] = createSignal(false);
+  const [addingItem, setAddingItem] = createSignal(false);
   const [name, setName] = createSignal("");
 
   // Guarded read: an errored resource throws when called.
@@ -60,7 +62,14 @@ export default function Home() {
                   onClick={() => go({ name: "potli", id: p.id })}
                 >
                   <span class="potli-name">{p.name}</span>
-                  <span class="potli-count">{p.linkCount}</span>
+                  <Show
+                    when={p.locked}
+                    fallback={<span class="potli-count">{p.linkCount}</span>}
+                  >
+                    <span class="potli-count" aria-label="Locked">
+                      <Icon name="lock" size={20} />
+                    </span>
+                  </Show>
                 </button>
               </li>
             )}
@@ -107,14 +116,14 @@ export default function Home() {
         <button type="button" class="action secondary" onClick={() => go({ name: "search" })}>
           <Icon name="search" /> Search
         </button>
-        <button
-          type="button"
-          class="action primary"
-          onClick={() => go({ name: "new-link", potliId: INBOX_ID })}
-        >
-          <Icon name="plus" /> Paste link
+        <button type="button" class="action primary" onClick={() => setAddingItem(true)}>
+          <Icon name="plus" /> Add
         </button>
       </nav>
+
+      <Show when={addingItem()}>
+        <AddSheet potliId={INBOX_ID} groupId={null} onClose={() => setAddingItem(false)} />
+      </Show>
     </>
   );
 }

@@ -10,6 +10,8 @@ use crate::{Result, groups, links, potlis};
 /// The potli as share text. `currency` is the symbol put before prices.
 pub fn potli_text(conn: &Connection, potli_id: i64, currency: &str) -> Result<String> {
     let potli = potlis::get(conn, potli_id)?;
+    // Nothing leaves a locked potli as text.
+    crate::lock::require_unlocked(conn, potli_id)?;
     // The share format is a list of links; photos and notes have no URL.
     let all: Vec<Link> = links::list(conn, potli_id)?
         .into_iter()

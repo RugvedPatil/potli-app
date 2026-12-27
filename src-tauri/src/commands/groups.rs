@@ -5,9 +5,14 @@ use tauri::State;
 use super::lock;
 use crate::AppState;
 
+/// A locked potli's groups come decrypted while it is open, else Locked.
 #[tauri::command]
-pub fn list_groups(state: State<'_, AppState>, potli_id: i64) -> Result<Vec<Group>, Error> {
-    groups::list(&*lock(&state)?, potli_id)
+pub async fn list_groups(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    potli_id: i64,
+) -> Result<Vec<Group>, Error> {
+    super::locks::list_groups(&app, &state, potli_id).await
 }
 
 #[tauri::command]
@@ -61,4 +66,13 @@ pub fn arrange_potli(
 #[tauri::command]
 pub fn reorder_potlis(state: State<'_, AppState>, ids: Vec<i64>) -> Result<(), Error> {
     potlis::reorder(&mut *lock(&state)?, &ids)
+}
+
+#[tauri::command]
+pub fn reorder_groups(
+    state: State<'_, AppState>,
+    potli_id: i64,
+    ids: Vec<i64>,
+) -> Result<(), Error> {
+    groups::reorder(&mut *lock(&state)?, potli_id, &ids)
 }

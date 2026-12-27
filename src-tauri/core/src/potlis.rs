@@ -11,7 +11,9 @@ const SELECT: &str = "SELECT p.id, p.name, p.emoji, p.color, p.position, p.creat
         (SELECT COUNT(*) FROM links l WHERE l.potli_id = p.id),
         (SELECT COALESCE(SUM(CAST(l.price AS REAL)), 0.0) FROM links l WHERE l.potli_id = p.id),
         (SELECT COALESCE(SUM(CAST(l.price AS REAL)), 0.0) FROM links l
-            WHERE l.potli_id = p.id AND l.done = 1)
+            WHERE l.potli_id = p.id AND l.done = 1),
+        p.show_totals,
+        EXISTS(SELECT 1 FROM potli_locks k WHERE k.potli_id = p.id)
     FROM potlis p";
 
 fn from_row(r: &Row) -> rusqlite::Result<Potli> {
@@ -25,6 +27,8 @@ fn from_row(r: &Row) -> rusqlite::Result<Potli> {
         link_count: r.get(6)?,
         total: r.get(7)?,
         bought: r.get(8)?,
+        show_totals: r.get(9)?,
+        locked: r.get(10)?,
     })
 }
 
@@ -85,6 +89,17 @@ pub fn rename(conn: &Connection, id: i64, name: &str) -> Result<Potli> {
 }
 
 /// Deletes the potli and, by cascade, its links.
+pub fn set_show_totals(conn: &Connection, id: i64, show: bool) -> Result<Potli> {
+    let n = conn.execute(
+        "UPDATE potlis SET show_totals = ?1 WHERE id = ?2",
+        params![show, id],
+    )?;
+    if n == 0 {
+        return Err(Error::NotFound);
+    }
+    get(conn, id)
+}
+
 pub fn delete(conn: &Connection, id: i64) -> Result<()> {
     if id == INBOX_ID {
         return Err(Error::Invalid("Inbox cannot be deleted".into()));
@@ -170,6 +185,27 @@ mod tests {
             vec![INBOX_ID, goa.id]
         );
         assert_eq!(rename(&conn, goa.id, "Goa").unwrap().name, "Goa");
+    }
+
+    #[test]
+    fn show_totals_is_per_potli_and_on_by_default() {
+        let conn = open_in_memory().unwrap();
+        let goa = create(
+            &conn,
+            &NewPotli {
+                name: "Goa".into(),
+                emoji: None,
+                color: None,
+            },
+        )
+        .unwrap();
+        assert!(goa.show_totals);
+        assert!(!set_show_totals(&conn, goa.id, false).unwrap().show_totals);
+        assert!(get(&conn, INBOX_ID).unwrap().show_totals);
+        assert!(matches!(
+            set_show_totals(&conn, 999, true),
+            Err(Error::NotFound)
+        ));
     }
 
     #[test]

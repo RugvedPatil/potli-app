@@ -11,6 +11,10 @@ export interface Potli {
   /** Sum of prices in this potli, and of those marked done. */
   total: number;
   bought: number;
+  /** Total, Bought and Left at the top of this potli's gallery. */
+  showTotals: boolean;
+  /** Encrypted; opens with the fingerprint or the recovery passphrase. */
+  locked: boolean;
 }
 
 export interface NewPotli {
@@ -101,28 +105,21 @@ export interface RestoreSummary {
 
 export type PictureSource = "gallery" | "camera" | "clipboard";
 
-/** Facts about one vault photo; the photo itself stays encrypted in Kotlin. */
-export interface VaultItem {
-  id: string;
-  mime: string;
-  bytes: number;
-  width: number;
-  height: number;
-  addedAt: number;
+/** Sums for one gallery tab. */
+export interface Totals {
+  total: number;
+  bought: number;
+  left: number;
 }
 
-export interface VaultState {
-  /** Android 11 or newer. */
-  supported: boolean;
-  /** The phone has a screen lock; the vault key needs one. */
-  deviceSecure: boolean;
-  setUp: boolean;
-  unlocked: boolean;
+/** Where a potli's lock stands right now. */
+export interface LockState {
+  locked: boolean;
+  /** Unlocked for now: its items can be read until it relocks. */
+  open: boolean;
+  /** The fingerprint can open it; otherwise only the passphrase. */
+  fingerprint: boolean;
 }
 
-export interface VaultImport {
-  added: number;
-  failed: number;
-  deleted: number;
-  kept: number;
-}
+/** How a fingerprint unlock ended. */
+export type UnlockResult = "open" | "passphrase" | "cancelled";

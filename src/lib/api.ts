@@ -4,9 +4,9 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
-  VaultImport,
-  VaultItem,
-  VaultState,
+  LockState,
+  UnlockResult,
+  Totals,
   Group,
   Link,
   LinkUpdate,
@@ -24,6 +24,16 @@ export const INBOX_ID = 1;
 
 export const listPotlis = () => invoke<Potli[]>("list_potlis");
 export const getPotli = (id: number) => invoke<Potli>("get_potli", { id });
+export const setPotliShowTotals = (id: number, show: boolean) =>
+  invoke<Potli>("set_potli_show_totals", { id, show });
+/** `ids` must be every group of the potli, in the new order. */
+export const reorderGroups = (potliId: number, ids: number[]) =>
+  invoke<void>("reorder_groups", { potliId, ids });
+/** Total, Bought and Left for a gallery tab; `groupId` null is All. */
+export const potliTotals = (potliId: number, groupId: number | null) =>
+  invoke<Totals>("potli_totals", { potliId, groupId });
+/** Android share sheet with the photo's picture and caption. */
+export const sharePhoto = (id: number) => invoke<void>("share_photo", { id });
 export const createPotli = (input: NewPotli) => invoke<Potli>("create_potli", { input });
 export const renamePotli = (id: number, name: string) =>
   invoke<Potli>("rename_potli", { id, name });
@@ -50,6 +60,9 @@ export const previewPage = (url: string, currency: string) =>
   invoke<PagePreview>("preview_page", { url, currency });
 export const getStagedPicture = (id: number) => invoke<ArrayBuffer>("staged_picture", { id });
 /** Saves a staged picture to the link, or removes its picture with null. */
+/** A new photo item and its staged picture, saved together. */
+export const addPhoto = (input: NewLink, picture: number) =>
+  invoke<Link>("add_photo", { input, picture });
 export const setLinkPicture = (linkId: number, picture: number | null) =>
   invoke<Link>("set_link_picture", { linkId, picture });
 /** Opens the photo picker or camera, or reads the clipboard. Null if cancelled. */
@@ -102,16 +115,20 @@ export function errorMessage(e: unknown): string {
   return "Something went wrong";
 }
 
-export const vaultState = () => invoke<VaultState>("vault_state");
-/** Both show the system fingerprint / screen-lock prompt; false if cancelled. */
-export const vaultSetUp = () => invoke<boolean>("vault_set_up");
-export const vaultUnlock = () => invoke<boolean>("vault_unlock");
-export const vaultLock = () => invoke<void>("vault_lock");
-export const vaultSecure = (on: boolean) => invoke<void>("vault_secure", { on });
-export const vaultList = () => invoke<VaultItem[]>("vault_list");
-export const vaultImport = () => invoke<VaultImport>("vault_import");
-export const vaultPhoto = (id: string, kind: "thumb" | "view") =>
-  invoke<ArrayBuffer>("vault_photo", { id, kind });
-export const vaultExport = (id: string) => invoke<void>("vault_export", { id });
-export const vaultDelete = (ids: string[]) => invoke<void>("vault_delete", { ids });
-export const vaultErase = () => invoke<void>("vault_erase");
+
+// ---- Locked potlis ----
+
+export const potliLockState = (potliId: number) => invoke<LockState>("potli_lock_state", { potliId });
+/** Encrypts the whole potli; shows the fingerprint prompt when the phone has one. */
+export const lockPotli = (potliId: number, passphrase: string) =>
+  invoke<Potli>("lock_potli", { potliId, passphrase });
+/** Fingerprint unlock. */
+export const unlockPotli = (potliId: number) => invoke<UnlockResult>("unlock_potli", { potliId });
+export const unlockPotliPassphrase = (potliId: number, passphrase: string) =>
+  invoke<void>("unlock_potli_passphrase", { potliId, passphrase });
+/** Closes one open potli, or every one with null; its key is wiped. */
+export const relockPotli = (potliId: number | null) => invoke<void>("relock_potli", { potliId });
+/** A touch inside an open potli: keeps it open another minute. */
+export const touchLock = () => invoke<void>("touch_lock");
+/** Turns the lock off: decrypts everything back in place. */
+export const removePotliLock = (potliId: number) => invoke<Potli>("remove_potli_lock", { potliId });

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only the camera handoff folder is shareable, so the camera app can write
-     one photo and nothing else in this app is reachable. -->
+<!-- Only two folders are reachable from other apps: the camera writes one
+     photo into camera/, and share/ holds the one photo being shared. -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
   <cache-path name="camera" path="camera/" />
+  <cache-path name="share" path="share/" />
 </paths>

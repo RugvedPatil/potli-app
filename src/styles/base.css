@@ -1166,3 +1166,588 @@ textarea::placeholder {
 .vault-erase.armed {
   color: var(--danger);
 }
+
+/* ---------- Gallery (inside a potli) ---------- */
+
+/* Full height, edge to edge: header, sums, tabs, then strip | preview. */
+.gallery {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  padding-top: env(safe-area-inset-top);
+  overflow: hidden;
+}
+
+.gallery-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 56px;
+  padding: var(--space-4) var(--space-3) 0;
+}
+
+.gallery-head .icon-btn {
+  margin: 0;
+}
+
+.gallery-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.29;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gallery-sums {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 0;
+  padding: var(--space-2) var(--gutter);
+}
+
+.gallery-sums dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.gallery-sums dd {
+  margin: 2px 0 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.gallery-tabs {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--rule);
+}
+
+.gallery-tab {
+  flex: none;
+  min-height: var(--touch);
+  padding: 0 var(--space-2);
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--muted);
+  border-bottom: 3px solid transparent;
+}
+
+.gallery-tab[aria-pressed="true"] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.gallery-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.gallery-strip {
+  flex: none;
+  width: 92px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  scroll-snap-type: y mandatory;
+  border-right: 1px solid var(--rule);
+  padding: var(--space-2) 0 0;
+}
+
+.gallery-strip > li[data-tile] {
+  scroll-snap-align: start;
+  scroll-margin-top: var(--space-2);
+  padding: 0 0 var(--space-2) var(--space-2);
+}
+
+.gallery-tile {
+  position: relative;
+  display: block;
+  width: 75px;
+  height: 72px;
+  /* 3px border + 2px air: the face sits 5px in, as in the design. */
+  padding: 2px;
+  border-radius: 8px;
+  border: 3px solid transparent;
+}
+
+.gallery-tile.selected {
+  border-color: var(--accent);
+}
+
+.gallery-tile.bought {
+  opacity: 0.55;
+}
+
+.tile-pic,
+.tile-letter,
+.tile-note {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 4px;
+}
+
+.tile-pic {
+  object-fit: cover;
+}
+
+.tile-letter {
+  display: grid;
+  place-items: center;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.tile-note {
+  padding: var(--space-1) 6px;
+  background: var(--note);
+  color: var(--on-note);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.21;
+  text-align: left;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.tile-badge {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.gallery-preview {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  /* Vertical scrolling stays native; sideways drags become swipes. */
+  touch-action: pan-y;
+  transition: transform 160ms ease-out;
+}
+
+.preview-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* touch-action does not inherit, and a scrollable child with the default
+   would claim sideways drags for itself. Everything in the pane: pan-y. */
+.gallery-preview * {
+  touch-action: pan-y;
+}
+
+.preview-picture {
+  height: 232px;
+  background: var(--surface-2);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.preview-picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.preview-letter {
+  color: var(--muted);
+  font-size: 4rem;
+  font-weight: 600;
+}
+
+.preview-details {
+  padding: var(--space-4);
+}
+
+.preview-details.compact {
+  padding: var(--space-3) var(--space-4) 0;
+}
+
+.preview-name {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.preview-caption {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.preview-site {
+  margin: var(--space-1) 0 0;
+  color: var(--muted);
+  font-size: 1rem;
+}
+
+.preview-price {
+  margin: var(--space-4) 0 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.preview-details.compact .preview-price {
+  margin-top: var(--space-1);
+  font-size: var(--text-lg);
+}
+
+.preview-when {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.preview-note {
+  margin: var(--space-4) 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.preview-photo {
+  flex: 1;
+  min-height: 0;
+  background: var(--surface-2);
+}
+
+.preview-photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.preview-note-body {
+  padding: var(--space-6) var(--space-5);
+}
+
+.note-title {
+  margin: 0 0 var(--space-4);
+  color: var(--accent);
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.21;
+  overflow-wrap: anywhere;
+}
+
+.note-text {
+  margin: 0;
+  font-size: 1.125rem;
+  line-height: 1.67;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.preview-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+}
+
+.preview-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: var(--touch);
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+/* The light button of the pair, as in the design. */
+.preview-btn.primary {
+  background: var(--text);
+  color: var(--bg);
+}
+
+.gallery .empty {
+  padding: var(--space-8) var(--space-4);
+}
+
+.gallery-bar {
+  flex: none;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gallery-preview {
+    transition: none;
+  }
+  .gallery-strip {
+    scroll-behavior: auto;
+  }
+}
+
+/* ---------- Add popup ---------- */
+
+.add-menu {
+  margin: var(--space-4) calc(-1 * var(--gutter)) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.add-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  width: 100%;
+  min-height: 85px;
+  padding: 0 var(--gutter);
+  border-top: 1px solid var(--rule);
+  text-align: left;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.add-sub {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+/* ---------- Photo and Text note screens ---------- */
+
+.photo-pick {
+  height: 320px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--surface-2);
+  display: grid;
+  place-items: center;
+}
+
+.photo-pick img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.photo-empty {
+  color: var(--muted);
+}
+
+.pick-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+
+/* The note fills the screen above the Potli and Group fields. */
+.note-editor .fields {
+  min-height: calc(100dvh - 220px);
+}
+
+.note-sheet {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-4) var(--space-5);
+}
+
+.note-sheet input.note-title-input,
+.note-sheet textarea.note-text-input {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+}
+
+.note-sheet input.note-title-input {
+  min-height: var(--touch);
+  color: var(--accent);
+  font-size: 1.75rem;
+  font-weight: 600;
+}
+
+.note-sheet textarea.note-text-input {
+  flex: 1;
+  min-height: 40dvh;
+  margin-top: var(--space-3);
+  font-size: 1.125rem;
+  line-height: 1.67;
+  resize: none;
+}
+
+/* ---------- Rearrange ---------- */
+
+.arrange-type {
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--muted);
+}
+
+/* ---------- Potli settings and Groups ---------- */
+
+.sheet-text {
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.action.danger {
+  background: var(--danger);
+  color: var(--bg);
+  font-weight: 700;
+}
+
+.icon-btn.danger {
+  color: var(--danger);
+}
+
+.icon-btn.danger.pending {
+  background: var(--danger);
+  color: var(--bg);
+}
+
+.group-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin: var(--space-5) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.group-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  border-radius: var(--radius);
+}
+
+.group-row.lifted {
+  background: var(--surface-2);
+}
+
+.group-row.lifted .drag-handle {
+  color: var(--accent);
+}
+
+/* The name field with its item count inside, as one box. */
+.group-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--surface);
+  padding-right: var(--space-3);
+}
+
+.group-name input:not([type="checkbox"]) {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+}
+
+.group-count {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+/* ---------- Lock a potli, and a locked potli ---------- */
+
+.lock-lead {
+  margin: var(--space-3) 0 var(--space-5);
+  font-size: 1.125rem;
+  line-height: 1.45;
+}
+
+.lock-rules {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: var(--space-3) 0 var(--space-5);
+  padding: 0 0 var(--space-5);
+  list-style: none;
+  border-bottom: 1px solid var(--rule);
+}
+
+.lock-rules li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.lock-rules svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.field-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.locked {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: var(--space-8) var(--gutter);
+  text-align: center;
+}
+
+.locked-badge {
+  align-self: center;
+  display: grid;
+  place-items: center;
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  background: var(--surface-2);
+}
+
+.locked-name {
+  margin: var(--space-5) 0 0;
+  font-size: 1.75rem;
+  font-weight: 600;
+}
+
+.locked-sub {
+  margin: var(--space-1) 0 var(--space-6);
+  color: var(--muted);
+}
+
+.locked-form {
+  margin-top: var(--space-3);
+  text-align: left;
+}
+
+.block-btn.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+}

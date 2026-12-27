@@ -37,6 +37,9 @@
   --on-accent: #1a0d07;
   --danger: #c4372f;
   --scrim: rgb(0 0 0 / 0.4);
+  /* Text notes: the same paper yellow in light and dark. */
+  --note: #f3dfa2;
+  --on-note: #2a2112;
 }
 
 /* Dark, chosen explicitly or by the system. Kept identical to the block below. */

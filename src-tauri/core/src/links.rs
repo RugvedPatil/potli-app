@@ -6,7 +6,7 @@ use crate::validate::{self, MAX_NOTE, MAX_TITLE};
 
 const MAX_QUERY: usize = 200;
 const SEARCH_LIMIT: i64 = 100;
-use crate::{Error, Result};
+use crate::{Error, Result, lock};
 
 const SELECT: &str = "SELECT id, potli_id, url, title, note, price, done, position, created_at,
         group_id, price_at, EXISTS(SELECT 1 FROM link_images i WHERE i.link_id = links.id), kind
@@ -81,6 +81,7 @@ pub fn add(conn: &Connection, input: &NewLink) -> Result<Link> {
         input.price.as_deref(),
     )?;
     require_potli(conn, input.potli_id)?;
+    lock::require_unlocked(conn, input.potli_id)?;
     require_group(conn, input.group_id, input.potli_id)?;
     let now = now()?;
     let price_at = price.as_ref().map(|_| now);
@@ -95,7 +96,10 @@ pub fn add(conn: &Connection, input: &NewLink) -> Result<Link> {
 
 pub fn update(conn: &Connection, id: i64, input: &LinkUpdate) -> Result<Link> {
     // The kind is fixed at creation; the stored one decides the rules.
-    let kind = get(conn, id)?.kind;
+    let current = get(conn, id)?;
+    lock::require_unlocked(conn, current.potli_id)?;
+    lock::require_unlocked(conn, input.potli_id)?;
+    let kind = current.kind;
     let (url, title, note, price) = fields(
         kind,
         &input.url,
@@ -154,8 +158,8 @@ pub fn search(conn: &Connection, query: &str) -> Result<Vec<Link>> {
         .replace('_', "\\_");
     let pattern = format!("%{escaped}%");
     let mut stmt = conn.prepare(&format!(
-        "{SELECT} WHERE title LIKE ?1 ESCAPE '\\' OR url LIKE ?1 ESCAPE '\\'
-            OR note LIKE ?1 ESCAPE '\\'
+        "{SELECT} WHERE sealed IS NULL
+            AND (title LIKE ?1 ESCAPE '\\' OR url LIKE ?1 ESCAPE '\\' OR note LIKE ?1 ESCAPE '\\')
          ORDER BY created_at DESC, id DESC LIMIT ?2"
     ))?;
     let rows = stmt.query_map(params![pattern, SEARCH_LIMIT], from_row)?;
@@ -184,6 +188,7 @@ pub(crate) fn require_potli(conn: &Connection, potli_id: i64) -> Result<()> {
 }
 
 pub fn set_done(conn: &Connection, id: i64, done: bool) -> Result<Link> {
+    lock::require_unlocked(conn, get(conn, id)?.potli_id)?;
     let n = conn.execute(
         "UPDATE links SET done = ?1 WHERE id = ?2",
         params![done, id],
@@ -195,6 +200,7 @@ pub fn set_done(conn: &Connection, id: i64, done: bool) -> Result<Link> {
 }
 
 pub fn delete(conn: &Connection, id: i64) -> Result<()> {
+    lock::require_unlocked(conn, get(conn, id)?.potli_id)?;
     let n = conn.execute("DELETE FROM links WHERE id = ?1", params![id])?;
     if n == 0 {
         return Err(Error::NotFound);

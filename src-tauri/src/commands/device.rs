@@ -1,10 +1,12 @@
 //! Android features: share in and out, clipboard, pictures, backup files.
 
 use potli_core::backup::{self, MAX_BACKUP_BYTES, RestoreSummary};
+use potli_core::models::Kind;
 use potli_core::preview::image::MAX_IMAGE_BYTES;
-use potli_core::{Error, share};
+use potli_core::preview::store;
+use potli_core::{Error, links, share};
 use serde_json::json;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use super::lock;
 use crate::AppState;
@@ -94,4 +96,44 @@ pub async fn restore_backup(
     let text = String::from_utf8(bytes)
         .map_err(|_| Error::Invalid("That is not a Potli backup".into()))?;
     backup::restore(&mut *lock(&state)?, &text).map(Some)
+}
+
+/// Hands a photo item's picture to Android's share sheet, with its caption.
+/// The copy goes to `cache/share/`, the one folder FileProvider exposes for
+/// sharing; it is replaced on the next share.
+#[tauri::command]
+pub async fn share_photo(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<(), Error> {
+    let (caption, mime, bytes) = {
+        let conn = lock(&state)?;
+        let item = links::get(&conn, id)?;
+        if item.kind != Kind::Photo {
+            return Err(Error::Invalid(
+                "Only photos can be shared as a picture".into(),
+            ));
+        }
+        let (mime, bytes) = store::image(&conn, id)?.ok_or(Error::NotFound)?;
+        (item.title, mime, bytes)
+    };
+    let ext = match mime.as_str() {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "jpg",
+    };
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| Error::Internal(format!("no cache folder: {e}")))?
+        .join("share");
+    let path = dir.join(format!("photo.{ext}"));
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&path, &bytes))
+        .map_err(|e| Error::Internal(format!("could not prepare the photo: {e}")))?;
+    native::call::<serde_json::Value>(
+        &app,
+        "shareImage",
+        json!({ "path": path, "mime": mime, "text": caption }),
+    )
+    .await?;
+    Ok(())
 }

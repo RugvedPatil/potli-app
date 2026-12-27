@@ -4,9 +4,9 @@
 pub mod device;
 pub mod groups;
 pub mod links;
+pub mod locks;
 pub mod potlis;
 pub mod previews;
-pub mod vault;
 
 use std::sync::MutexGuard;
 

@@ -1,16 +1,13 @@
 import { For, Show, createMemo, createResource, createSignal, onCleanup } from "solid-js";
 import { listPotlis, searchLinks } from "../lib/api";
-import { back } from "../lib/nav";
+import { back, go } from "../lib/nav";
 import { revision } from "../lib/store";
-import type { Link } from "../lib/types";
 import Icon from "../components/Icon";
 import LinkRow from "../components/LinkRow";
-import LinkFlow from "../components/LinkFlow";
 
 export default function Search() {
   const [text, setText] = createSignal("");
   const [query, setQuery] = createSignal("");
-  const [selected, setSelected] = createSignal<Link | null>(null);
 
   // Short debounce so each keystroke does not hit SQLite.
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -62,15 +59,16 @@ export default function Search() {
         <ul class="link-list">
           <For each={list()}>
             {(l) => (
-              <LinkRow link={l} context={names().get(l.potliId)} onTap={() => setSelected(l)} />
+              <LinkRow
+                link={l}
+                context={names().get(l.potliId)}
+                // The gallery is where an item is read: open it there.
+                onTap={() => go({ name: "potli", id: l.potliId, itemId: l.id })}
+              />
             )}
           </For>
         </ul>
       </main>
-
-      <Show when={selected()}>
-        {(l) => <LinkFlow link={l()} onClose={() => setSelected(null)} />}
-      </Show>
     </>
   );
 }

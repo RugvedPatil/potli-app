@@ -17,6 +17,8 @@ const paths = {
     </>
   ),
   plus: () => <path d="M12 5v14M5 12h14" />,
+  note: () => <path d="M5 7h14M5 12h14M5 17h9" />,
+  link: () => <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />,
   lock: () => (
     <>
       <rect x="5" y="11" width="14" height="9" rx="1.5" />

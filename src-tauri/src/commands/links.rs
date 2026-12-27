@@ -5,9 +5,14 @@ use tauri::State;
 use super::lock;
 use crate::AppState;
 
+/// A locked potli's items come decrypted while it is open, else Locked.
 #[tauri::command]
-pub fn list_links(state: State<'_, AppState>, potli_id: i64) -> Result<Vec<Link>, Error> {
-    links::list(&*lock(&state)?, potli_id)
+pub async fn list_links(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    potli_id: i64,
+) -> Result<Vec<Link>, Error> {
+    super::locks::list_links(&app, &state, potli_id).await
 }
 
 #[tauri::command]

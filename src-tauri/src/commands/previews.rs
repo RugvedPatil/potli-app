@@ -1,4 +1,4 @@
-use potli_core::models::{Kind, Link};
+use potli_core::models::{Kind, Link, NewLink};
 use potli_core::preview::fetch;
 use potli_core::preview::parse::MAX_IMAGES;
 use potli_core::preview::store::{self, PreviewStats};
@@ -12,12 +12,14 @@ use crate::AppState;
 use crate::staged::Staged;
 
 /// Raw bytes, not JSON: a picture as a JSON number array would be ~4x larger.
+/// A locked potli's pictures are decrypted on the way out, while it is open.
 #[tauri::command]
-pub fn get_link_image(state: State<'_, AppState>, id: i64) -> Result<Response, Error> {
-    match store::image(&*lock(&state)?, id)? {
-        Some((_mime, bytes)) => Ok(Response::new(bytes)),
-        None => Err(Error::NotFound),
-    }
+pub async fn get_link_image(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<Response, Error> {
+    Ok(Response::new(super::locks::image(&app, &state, id).await?))
 }
 
 #[tauri::command]
@@ -93,6 +95,18 @@ pub async fn preview_page(
 #[tauri::command]
 pub fn staged_picture(staged: State<'_, Staged>, id: u32) -> Result<Response, Error> {
     Ok(Response::new(staged.get(id)?))
+}
+
+/// Saves a new photo item with its staged picture, in one transaction.
+#[tauri::command]
+pub fn add_photo(
+    state: State<'_, AppState>,
+    staged: State<'_, Staged>,
+    input: NewLink,
+    picture: u32,
+) -> Result<Link, Error> {
+    let bytes = staged.get(picture)?;
+    store::add_photo(&mut *lock(&state)?, &input, &bytes)
 }
 
 /// Gives a link a staged picture, or removes its picture with `picture: null`.

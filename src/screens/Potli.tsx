@@ -1,88 +1,257 @@
-import { For, Show, createMemo, createResource, createSignal } from "solid-js";
 import {
-  INBOX_ID,
+  For,
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  on,
+  onCleanup,
+} from "solid-js";
+import {
   copyText,
-  createGroup,
-  deleteGroup,
-  deletePotli,
+  errorMessage,
   getPotli,
   listGroups,
   listLinks,
-  moveLinks,
+  openLink,
+  potliLockState,
   potliText,
-  renameGroup,
-  renamePotli,
-  setGroupCollapsed,
+  potliTotals,
+  relockPotli,
+  sharePhoto,
+  touchLock,
 } from "../lib/api";
-import { money, sumPrices } from "../lib/format";
-import { back, backThen, go, pushBack } from "../lib/nav";
-import { currency } from "../lib/prefs";
-import { revision, run, showNotice } from "../lib/store";
-import type { Group, Link } from "../lib/types";
-import DeleteButton from "../components/DeleteButton";
+import { domain, initial, money, priceText, savedOn } from "../lib/format";
+import { lastSelected, lastTab, rememberSelected, rememberTab } from "../lib/gallery";
+import { back, go, screen } from "../lib/nav";
+import { currency, prefs } from "../lib/prefs";
+import { revision, run, showError, showNotice } from "../lib/store";
+import { forgetThumbs, thumbUrl } from "../lib/thumbs";
+import type { Link } from "../lib/types";
+import AddSheet from "../components/AddSheet";
 import Icon from "../components/Icon";
-import LinkFlow from "../components/LinkFlow";
-import LinkRow from "../components/LinkRow";
-import Sheet from "../components/Sheet";
-import Totals from "../components/Totals";
-import { NameSheet } from "./Rearrange";
+import LinkEditor from "../components/LinkEditor";
+import LockedPotli from "../components/LockedPotli";
 
-type Open =
-  | { kind: "none" }
-  | { kind: "link"; link: Link }
-  | { kind: "options" }
-  | { kind: "new-group" }
-  | { kind: "group"; group: Group }
-  | { kind: "move" };
+type Open = { kind: "none" } | { kind: "edit"; link: Link } | { kind: "add" };
 
-interface Block {
-  group: Group | null;
-  links: { link: Link; n: number }[];
-}
+/** An open locked potli closes after this long without a touch. */
+const IDLE_MS = 60_000;
+/** How often a touch is passed on to Kotlin's own idle clock. */
+const TOUCH_EVERY_MS = 15_000;
 
-export default function PotliScreen(props: { id: number }) {
+/** A sideways drag this long (px) moves to the next or previous item. */
+const SWIPE = 60;
+
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/**
+ * The gallery: a strip of thumbnails on the left, the selected item on the
+ * right. The item at the top of the strip is the selected one.
+ */
+export default function PotliScreen(props: { id: number; itemId?: number }) {
   const key = () => ({ id: props.id, rev: revision() });
   const [potli] = createResource(key, (k) => getPotli(k.id));
-  const [links] = createResource(key, (k) => listLinks(k.id));
-  const [groups] = createResource(key, (k) => listGroups(k.id));
+  // Bumped when this potli opens or relocks, to ask Kotlin again.
+  const [lockRev, setLockRev] = createSignal(0);
+  const [lockState] = createResource(
+    () => ({ id: props.id, rev: revision(), l: lockRev() }),
+    (k) => potliLockState(k.id),
+  );
+  const locked = () => potli.state === "ready" && !potli.error && potli().locked;
+  // A locked potli's items can only be read while it is open.
+  const readable = () => {
+    if (potli.state !== "ready" || potli.error) return false;
+    if (!potli().locked) return true;
+    return lockState.state === "ready" && !lockState.error && lockState().open;
+  };
+  const readKey = () => (readable() ? { id: props.id, rev: revision(), l: lockRev() } : false);
+  const [links] = createResource(readKey, (k) => listLinks(k.id));
+  const [groups] = createResource(readKey, (k) => listGroups(k.id));
+  const [tab, setTab] = createSignal<number | null>(lastTab(props.id));
+  const [totals] = createResource(
+    () => (locked() ? false : { id: props.id, tab: tab(), rev: revision() }),
+    (k) => potliTotals(k.id, k.tab),
+  );
+  const [selectedId, setSelectedId] = createSignal<number | null>(
+    props.itemId ?? lastSelected(props.id) ?? null,
+  );
+  createEffect(() => rememberTab(props.id, tab()));
+  createEffect(() => {
+    const id = selectedId();
+    if (id !== null) rememberSelected(props.id, id);
+  });
   const [open, setOpen] = createSignal<Open>({ kind: "none" });
-  // Long-press starts selecting; null means not selecting.
-  const [selected, setSelected] = createSignal<Set<number> | null>(null);
 
   // Guarded reads: an errored resource throws when called, and this screen
   // briefly outlives its potli when it is deleted.
   const p = () => (potli.error ? undefined : potli());
   const allLinks = () => (links.error ? [] : (links() ?? []));
   const allGroups = () => (groups.error ? [] : (groups() ?? []));
+  const sums = () => (totals.error ? undefined : totals());
   const close = () => setOpen({ kind: "none" });
 
   // Same order as share text and rearrange: ungrouped first, then each group.
-  // Numbers run through the whole potli, collapsed groups included.
-  const blocks = createMemo<Block[]>(() => {
-    const ls = allLinks();
-    let n = 0;
-    const number = (l: Link) => ({ link: l, n: ++n });
-    const out: Block[] = [{ group: null, links: ls.filter((l) => l.groupId === null).map(number) }];
-    for (const g of allGroups()) {
-      out.push({ group: g, links: ls.filter((l) => l.groupId === g.id).map(number) });
-    }
-    return out;
+  const items = createMemo<Link[]>(() => {
+    const all = allLinks();
+    const t = tab();
+    if (t !== null) return all.filter((l) => l.groupId === t);
+    return [
+      ...all.filter((l) => l.groupId === null),
+      ...allGroups().flatMap((g) => all.filter((l) => l.groupId === g.id)),
+    ];
+  });
+  const index = () => Math.max(0, items().findIndex((l) => l.id === selectedId()));
+  const selected = () => items()[index()];
+
+  // A deleted tab group falls back to All.
+  createEffect(() => {
+    const t = tab();
+    if (t !== null && groups.state === "ready" && !allGroups().some((g) => g.id === t)) setTab(null);
   });
 
-  const startSelecting = (id: number) => {
-    if (selected()) return;
-    setSelected(new Set([id]));
-    // Android back leaves selection instead of the screen.
-    pushBack(() => setSelected(null));
-  };
-  const toggle = (id: number) => {
-    const s = new Set(selected());
-    if (s.has(id)) s.delete(id);
-    else s.add(id);
-    if (s.size === 0) back();
-    else setSelected(s);
+  // ---- Strip: the item scrolled to the top is the selected one ----
+  let strip: HTMLOListElement | undefined;
+  let spacer: HTMLLIElement | undefined;
+  let fromScroll = false;
+
+  const row = () => {
+    const tiles = strip?.querySelectorAll<HTMLElement>("[data-tile]");
+    if (!tiles || tiles.length === 0) return 80;
+    return tiles.length > 1 ? tiles[1].offsetTop - tiles[0].offsetTop : tiles[0].offsetHeight;
   };
 
+  // Room under the last tile, so it too can scroll up to the top.
+  const fitSpacer = () => {
+    if (strip && spacer) spacer.style.height = `${Math.max(0, strip.clientHeight - row())}px`;
+  };
+
+  const scrollTo = (i: number) => {
+    strip?.scrollTo({ top: i * row(), behavior: reducedMotion() ? "auto" : "smooth" });
+  };
+
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  const onScroll = () => {
+    clearTimeout(settle);
+    settle = setTimeout(() => {
+      if (!strip) return;
+      const i = Math.min(items().length - 1, Math.round(strip.scrollTop / row()));
+      const item = items()[i];
+      if (item && item.id !== selectedId()) {
+        fromScroll = true;
+        setSelectedId(item.id);
+      }
+    }, 90);
+  };
+
+  const select = (i: number) => {
+    const item = items()[i];
+    if (!item) return;
+    setSelectedId(item.id);
+  };
+
+  // Tap, swipe, tab change or a refreshed list: bring the selection to the top.
+  createEffect(
+    on([index, () => items().length], ([i]) => {
+      queueMicrotask(fitSpacer);
+      if (fromScroll) {
+        fromScroll = false;
+        return;
+      }
+      queueMicrotask(() => scrollTo(i));
+    }),
+  );
+
+  // Observed when the strip appears: a locked potli shows it only once open.
+  const observer = new ResizeObserver(fitSpacer);
+  onCleanup(() => observer.disconnect());
+  onCleanup(() => clearTimeout(settle));
+
+  const pickTab = (groupId: number | null) => {
+    setTab(groupId);
+    // Keep the item if it is in the new tab; otherwise start at the top.
+    const keep = items().some((l) => l.id === selectedId());
+    if (!keep) setSelectedId(items()[0]?.id ?? null);
+  };
+
+  // ---- Preview: swipe sideways to move through the items ----
+  // Touch events, not pointer events: the WebView cancels a pointer as soon
+  // as it starts any scroll inside the pane, so the swipe never ended.
+  const [dragX, setDragX] = createSignal(0);
+  let startX = 0;
+  let startY = 0;
+  let tracking = false;
+
+  const touchStart = (e: TouchEvent) => {
+    if (e.touches.length !== 1) {
+      tracking = false;
+      return;
+    }
+    tracking = true;
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+  };
+  const touchMove = (e: TouchEvent) => {
+    if (!tracking) return;
+    const dx = e.touches[0].clientX - startX;
+    // Mostly vertical: the details are scrolling, not swiping.
+    if (Math.abs(e.touches[0].clientY - startY) > Math.abs(dx)) return;
+    if (!reducedMotion()) setDragX(dx * 0.35);
+  };
+  const touchEnd = (e: TouchEvent) => {
+    if (!tracking) return;
+    tracking = false;
+    setDragX(0);
+    const t = e.changedTouches[0];
+    const dx = t.clientX - startX;
+    const dy = t.clientY - startY;
+    if (Math.abs(dx) < SWIPE || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    select(index() + (dx < 0 ? 1 : -1));
+  };
+
+  // ---- Lock: closes after a minute idle, in the background, or on leaving ----
+  const relock = () => {
+    if (!locked()) return;
+    void relockPotli(props.id).catch((e: unknown) => showError(errorMessage(e)));
+    // Decrypted pictures go from memory with it.
+    forgetThumbs();
+    setLockRev((n) => n + 1);
+  };
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastTouch = 0;
+  const touched = () => {
+    if (!locked() || !readable()) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(relock, IDLE_MS);
+    // Kotlin keeps its own minute; tell it now and then, not on every touch.
+    const now = Date.now();
+    if (now - lastTouch > TOUCH_EVERY_MS) {
+      lastTouch = now;
+      void touchLock().catch(() => setLockRev((n) => n + 1));
+    }
+  };
+  createEffect(on(readable, (r) => r && locked() && touched()));
+  const onHidden = () => document.visibilityState === "hidden" && relock();
+  document.addEventListener("visibilitychange", onHidden);
+  onCleanup(() => {
+    clearTimeout(idleTimer);
+    document.removeEventListener("visibilitychange", onHidden);
+    // Leaving the potli closes it, except for its own settings screens.
+    const next = screen();
+    const own =
+      (next.name === "potli-settings" || next.name === "lock-potli" || next.name === "groups") &&
+      next.potliId === props.id;
+    if (!own) relock();
+  });
+  // Kotlin closed it first (its own idle minute): show the lock again.
+  createEffect(() => {
+    if (locked() && links.error) setLockRev((n) => n + 1);
+  });
+
+  // ---- Actions ----
   const shareAsText = async () => {
     const text = await run(() => potliText(props.id, currency().symbol));
     if (text === undefined) return;
@@ -90,332 +259,329 @@ export default function PotliScreen(props: { id: number }) {
     if (ok !== undefined) showNotice("Copied as a numbered list");
   };
 
-  const collapse = (g: Group) => void run(() => setGroupCollapsed(g.id, !g.collapsed));
-
-  const groupTail = (b: Block) => {
-    const g = b.group;
-    if (!g) return "";
-    const total = sumPrices(b.links.map((x) => x.link.price));
-    if (g.collapsed || total === 0) return b.links.length === 1 ? "1 link" : `${b.links.length} links`;
-    return money(total);
+  const edit = (l: Link) => {
+    if (l.kind === "link") setOpen({ kind: "edit", link: l });
+    else go({ name: l.kind, potliId: l.potliId, groupId: l.groupId, item: l });
   };
 
   return (
     <>
-      <main class="screen with-bar">
-        <Show
-          when={selected()}
-          fallback={
-            <header class="top-bar">
-              <button type="button" class="icon-btn" aria-label="Back" onClick={() => back()}>
-                <Icon name="back" />
-              </button>
-              <div class="top-actions">
-                <button
-                  type="button"
-                  class="icon-btn"
-                  aria-label="Rearrange"
-                  disabled={!p()}
-                  onClick={() => go({ name: "rearrange", potliId: props.id })}
-                >
-                  <Icon name="sort" />
-                </button>
-                <button
-                  type="button"
-                  class="icon-btn"
-                  aria-label="Potli options"
-                  disabled={!p()}
-                  onClick={() => setOpen({ kind: "options" })}
-                >
-                  <Icon name="more" />
-                </button>
+      <main class="gallery" onPointerDown={touched} onKeyDown={touched}>
+        <header class="gallery-head">
+          <button type="button" class="icon-btn" aria-label="Back" onClick={() => back()}>
+            <Icon name="back" />
+          </button>
+          <h1 class="gallery-title">{p()?.name ?? ""}</h1>
+          <Show when={!locked()}>
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label="Rearrange"
+              disabled={!p()}
+              onClick={() => go({ name: "rearrange", potliId: props.id })}
+            >
+              <Icon name="sort" />
+            </button>
+          </Show>
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label="Potli settings"
+            disabled={!p() || (locked() && !readable())}
+            onClick={() => go({ name: "potli-settings", potliId: props.id })}
+          >
+            <Icon name="more" />
+          </button>
+        </header>
+
+        <Show when={prefs().showTotals && p()?.showTotals && !locked() && sums()}>
+          {(t) => (
+            <dl class="gallery-sums">
+              <div>
+                <dt>Total</dt>
+                <dd>{money(t().total)}</dd>
               </div>
-            </header>
+              <div>
+                <dt>Bought</dt>
+                <dd>{money(t().bought)}</dd>
+              </div>
+              <div>
+                <dt>Left</dt>
+                <dd>{money(t().left)}</dd>
+              </div>
+            </dl>
+          )}
+        </Show>
+
+        <Show
+          when={!locked() || readable()}
+          fallback={
+            <LockedPotli
+              potliId={props.id}
+              name={p()?.name ?? ""}
+              fingerprint={lockState.state === "ready" && !lockState.error && lockState().fingerprint}
+              onOpen={() => setLockRev((n) => n + 1)}
+            />
           }
         >
-          {(s) => (
-            <header class="top-bar selecting">
-              <button type="button" class="icon-btn" aria-label="Stop selecting" onClick={() => back()}>
-                <Icon name="close" />
-              </button>
-              <span class="select-count">{s().size} selected</span>
-              <button type="button" class="text-btn" onClick={() => setOpen({ kind: "move" })}>
-                Group
-              </button>
-            </header>
-          )}
-        </Show>
-
-        <h1 class="display">{p()?.name ?? ""}</h1>
-        <hr class="rule" />
-
-        <Totals total={p()?.total ?? 0} bought={p()?.bought ?? 0} />
-
-        <Show when={links.error}>
-          <p class="inline-error" role="alert">Could not load links: {String(links.error)}</p>
-        </Show>
-
-        <Show when={links.state === "ready" && allLinks().length === 0 && allGroups().length === 0}>
-          <p class="empty">Nothing here yet. Paste a link to start.</p>
-        </Show>
-
-        <For each={blocks()}>
-          {(b) => (
-            <section>
-              <Show when={b.group}>
-                {(g) => (
-                  <div class="group-head">
-                    <button
-                      type="button"
-                      class="group-toggle"
-                      aria-expanded={!g().collapsed}
-                      onClick={() => collapse(g())}
-                    >
-                      <span class="group-chevron" classList={{ closed: g().collapsed }}>
-                        <Icon name="down" size={22} />
-                      </span>
-                      <span class="group-name">{g().name}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="group-tail"
-                      aria-label={`${g().name} options`}
-                      onClick={() => setOpen({ kind: "group", group: g() })}
-                    >
-                      {groupTail(b)}
-                    </button>
-                  </div>
-                )}
-              </Show>
-              <Show when={!b.group?.collapsed}>
-                <ol class="link-list">
-                  <For each={b.links}>
-                    {(x) => (
-                      <LinkRow
-                        link={x.link}
-                        index={x.n}
-                        selected={selected()?.has(x.link.id)}
-                        onTap={() =>
-                          selected() ? toggle(x.link.id) : setOpen({ kind: "link", link: x.link })
-                        }
-                        onLongPress={() => startSelecting(x.link.id)}
-                      />
-                    )}
-                  </For>
-                </ol>
-              </Show>
-            </section>
-          )}
-        </For>
-
-        <Show when={p()}>
-          <button type="button" class="new-group" onClick={() => setOpen({ kind: "new-group" })}>
-            <Icon name="plus" size={22} /> New group
+        <nav class="gallery-tabs" aria-label="Groups">
+          <button
+            type="button"
+            class="gallery-tab"
+            aria-pressed={tab() === null}
+            onClick={() => pickTab(null)}
+          >
+            All
           </button>
+          <For each={allGroups()}>
+            {(g) => (
+              <button
+                type="button"
+                class="gallery-tab"
+                aria-pressed={tab() === g.id}
+                onClick={() => pickTab(g.id)}
+              >
+                {g.name}
+              </button>
+            )}
+          </For>
+        </nav>
+
+        <div class="gallery-body">
+          <ol
+            class="gallery-strip"
+            ref={(el) => {
+              strip = el;
+              observer.observe(el);
+            }}
+            onScroll={onScroll}
+            aria-label="Items"
+          >
+            <For each={items()}>
+              {(l, i) => (
+                <li data-tile>
+                  <button
+                    type="button"
+                    class="gallery-tile"
+                    classList={{ selected: l.id === selected()?.id, bought: l.done }}
+                    aria-label={l.title ?? (l.kind === "link" ? domain(l.url) : l.kind)}
+                    aria-current={l.id === selected()?.id}
+                    onClick={() => select(i())}
+                  >
+                    <TileFace link={l} />
+                  </button>
+                </li>
+              )}
+            </For>
+            <li class="gallery-spacer" ref={spacer} aria-hidden="true" />
+          </ol>
+
+          <section
+            class="gallery-preview"
+            style={{ transform: dragX() ? `translateX(${dragX()}px)` : undefined }}
+            onTouchStart={touchStart}
+            onTouchMove={touchMove}
+            onTouchEnd={touchEnd}
+            onTouchCancel={() => {
+              tracking = false;
+              setDragX(0);
+            }}
+          >
+            <Show
+              when={selected()}
+              keyed
+              fallback={
+                <p class="empty">
+                  {links.error ? `Could not load: ${String(links.error)}` : "Nothing here yet. Add something to start."}
+                </p>
+              }
+            >
+              {(l) => <Preview link={l} readOnly={locked()} onEdit={() => edit(l)} />}
+            </Show>
+          </section>
+        </div>
+
+        <Show when={!locked()}>
+        <nav class="action-bar gallery-bar">
+          <button
+            type="button"
+            class="action secondary"
+            disabled={allLinks().every((l) => l.kind !== "link")}
+            onClick={() => void shareAsText()}
+          >
+            <Icon name="share" /> Share
+          </button>
+          <button
+            type="button"
+            class="action primary"
+            onClick={() => setOpen({ kind: "add" })}
+          >
+            <Icon name="plus" /> Add
+          </button>
+        </nav>
+        </Show>
         </Show>
       </main>
 
-      <nav class="action-bar fixed">
-        <button
-          type="button"
-          class="action secondary"
-          disabled={allLinks().length === 0}
-          onClick={() => void shareAsText()}
-        >
-          <Icon name="share" /> Share as text
-        </button>
-        <button
-          type="button"
-          class="action primary"
-          onClick={() => go({ name: "new-link", potliId: props.id })}
-        >
-          <Icon name="plus" /> Paste link
-        </button>
-      </nav>
-
-      <Show when={(() => { const o = open(); return o.kind === "link" ? o.link : undefined; })()}>
-        {(l) => <LinkFlow link={l()} onClose={close} />}
+      <Show when={(() => { const o = open(); return o.kind === "edit" ? o.link : undefined; })()}>
+        {(l) => <LinkEditor link={l()} potliId={l().potliId} onClose={close} />}
       </Show>
 
-      <Show when={open().kind === "options" && p()}>
-        {(current) => <OptionsSheet id={current().id} name={current().name} onClose={close} />}
+      <Show when={open().kind === "add"}>
+        <AddSheet potliId={props.id} groupId={tab()} onClose={close} />
       </Show>
 
-      <Show when={open().kind === "new-group"}>
-        <NameSheet
-          title="New group"
-          onSave={async (name) => (await run(() => createGroup(props.id, name, []))) !== undefined}
-          onClose={close}
-        />
-      </Show>
+    </>
+  );
+}
 
-      <Show when={(() => { const o = open(); return o.kind === "group" ? o.group : undefined; })()}>
-        {(g) => <GroupSheet group={g()} onClose={close} />}
-      </Show>
+/** Picture for a tile or the preview; undefined while loading or if none. */
+function usePicture(link: () => Link) {
+  const [src] = createResource(
+    () => (link().hasImage ? link().id : false),
+    (id) => thumbUrl(id),
+  );
+  return () => (src.state === "ready" ? src() : undefined);
+}
 
-      <Show when={open().kind === "move" && selected()}>
-        {(s) => (
-          <MoveSheet
-            potliId={props.id}
-            linkIds={[...s()]}
-            groups={allGroups()}
-            onClose={close}
-            onDone={() => setSelected(null)}
-          />
-        )}
+function TileFace(props: { link: Link }) {
+  const picture = usePicture(() => props.link);
+  return (
+    <>
+      <Face link={props.link} picture={picture()} />
+      <Show when={props.link.kind === "link"}>
+        <span class="tile-badge" aria-hidden="true">
+          <Icon name="link" size={16} />
+        </span>
       </Show>
     </>
   );
 }
 
-/** Where selected links go: an existing group, a new one, or out of groups. */
-function MoveSheet(props: {
-  potliId: number;
-  linkIds: number[];
-  groups: Group[];
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const [name, setName] = createSignal("");
-
-  // Two layers close together: this sheet and the selection mode.
-  const finish = () => {
-    props.onDone();
-    back(2);
-  };
-
-  const moveTo = async (groupId: number | null) => {
-    const ok = await run(async () => {
-      await moveLinks(props.potliId, groupId, props.linkIds);
-      return true;
-    });
-    if (ok) finish();
-  };
-
-  const create = async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (name().trim() === "") return;
-    const g = await run(() => createGroup(props.potliId, name(), props.linkIds));
-    if (g) finish();
-  };
-
-  const count = () => (props.linkIds.length === 1 ? "1 link" : `${props.linkIds.length} links`);
-
+function Face(props: { link: Link; picture: string | undefined }) {
   return (
-    <Sheet label="Group links" onClose={() => props.onClose()}>
-      <h2 class="sheet-title">Group {count()}</h2>
-      <form class="fields" onSubmit={create}>
-        <label class="field">
-          <span>New group</span>
-          <div class="input-with-btn">
-            <input
-              maxlength={100}
-              placeholder="Name"
-              value={name()}
-              onInput={(e) => setName(e.currentTarget.value)}
-            />
-            <button type="submit" class="side-btn" disabled={name().trim() === ""}>
-              Create
-            </button>
-          </div>
-        </label>
-      </form>
-      <ul class="menu">
-        <For each={props.groups}>
-          {(g) => (
-            <li>
-              <button type="button" class="menu-row" onClick={() => void moveTo(g.id)}>
-                {g.name}
-              </button>
-            </li>
-          )}
-        </For>
-        <li>
-          <button type="button" class="menu-row muted" onClick={() => void moveTo(null)}>
-            No group
+    <Switch>
+      <Match when={props.link.kind === "note"}>
+        <span class="tile-note">{props.link.title ?? props.link.note ?? ""}</span>
+      </Match>
+      <Match when={props.picture}>
+        {(src) => <img class="tile-pic" src={src()} alt="" decoding="async" />}
+      </Match>
+      <Match when={true}>
+        <span class="tile-letter">{initial(props.link.url)}</span>
+      </Match>
+    </Switch>
+  );
+}
+
+/** `readOnly`: a locked potli shows its items but offers no edit, share or copy. */
+function Preview(props: { link: Link; readOnly: boolean; onEdit: () => void }) {
+  return (
+    <Switch>
+      <Match when={props.link.kind === "note"}>
+        <NotePreview link={props.link} readOnly={props.readOnly} onEdit={props.onEdit} />
+      </Match>
+      <Match when={props.link.kind === "photo"}>
+        <PhotoPreview link={props.link} readOnly={props.readOnly} onEdit={props.onEdit} />
+      </Match>
+      <Match when={true}>
+        <LinkPreview link={props.link} readOnly={props.readOnly} onEdit={props.onEdit} />
+      </Match>
+    </Switch>
+  );
+}
+
+function EditButton(props: { readOnly: boolean; onEdit: () => void }) {
+  return (
+    <Show when={!props.readOnly}>
+    <button type="button" class="preview-btn" onClick={() => props.onEdit()}>
+      <Icon name="edit" size={20} /> Edit
+    </button>
+    </Show>
+  );
+}
+
+function LinkPreview(props: { link: Link; readOnly: boolean; onEdit: () => void }) {
+  const picture = usePicture(() => props.link);
+  const open = () => void openLink(props.link.url).catch((e: unknown) => showError(errorMessage(e)));
+  return (
+    <>
+      <div class="preview-scroll">
+        <div class="preview-picture">
+          <Show when={picture()} fallback={<span class="preview-letter">{initial(props.link.url)}</span>}>
+            {(src) => <img src={src()} alt="" />}
+          </Show>
+        </div>
+        <div class="preview-details">
+          <h2 class="preview-name">{props.link.title ?? domain(props.link.url)}</h2>
+          <p class="preview-site">{domain(props.link.url)}</p>
+          <Show when={props.link.price}>
+            {(price) => (
+              <>
+                <p class="preview-price">{priceText(price())}</p>
+                <Show when={props.link.priceAt}>
+                  {(at) => <p class="preview-when">Price on {savedOn(at())}</p>}
+                </Show>
+              </>
+            )}
+          </Show>
+          <Show when={props.link.note}>{(n) => <p class="preview-note">{n()}</p>}</Show>
+        </div>
+      </div>
+      <div class="preview-actions">
+        <EditButton readOnly={props.readOnly} onEdit={props.onEdit} />
+        <button type="button" class="preview-btn primary" onClick={open}>
+          <Icon name="open" size={20} /> Open link
+        </button>
+      </div>
+    </>
+  );
+}
+
+function PhotoPreview(props: { link: Link; readOnly: boolean; onEdit: () => void }) {
+  const picture = usePicture(() => props.link);
+  const share = () => void run(() => sharePhoto(props.link.id));
+  return (
+    <>
+      <div class="preview-photo">
+        <Show when={picture()}>{(src) => <img src={src()} alt={props.link.title ?? ""} />}</Show>
+      </div>
+      <div class="preview-details compact">
+        <Show when={props.link.title}>{(t) => <h2 class="preview-caption">{t()}</h2>}</Show>
+        <p class="preview-site">{savedOn(props.link.createdAt)}</p>
+        <Show when={props.link.price}>{(price) => <p class="preview-price">{priceText(price())}</p>}</Show>
+      </div>
+      <div class="preview-actions">
+        <EditButton readOnly={props.readOnly} onEdit={props.onEdit} />
+        <Show when={!props.readOnly}>
+          <button type="button" class="preview-btn primary" onClick={share}>
+            <Icon name="share" size={20} /> Share
           </button>
-        </li>
-      </ul>
-    </Sheet>
+        </Show>
+      </div>
+    </>
   );
 }
 
-function GroupSheet(props: { group: Group; onClose: () => void }) {
-  const [name, setName] = createSignal(props.group.name);
-
-  const save = async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (await run(() => renameGroup(props.group.id, name()))) back();
+function NotePreview(props: { link: Link; readOnly: boolean; onEdit: () => void }) {
+  const copy = async () => {
+    const text = [props.link.title, props.link.note].filter(Boolean).join("\n\n");
+    if ((await run(() => copyText(text))) !== undefined) showNotice("Copied");
   };
-
-  const remove = async () => {
-    const ok = await run(async () => {
-      await deleteGroup(props.group.id);
-      return true;
-    });
-    if (ok) back();
-  };
-
   return (
-    <Sheet label="Group options" onClose={() => props.onClose()}>
-      <h2 class="sheet-title">{props.group.name}</h2>
-      <form class="fields" onSubmit={save}>
-        <label class="field">
-          <span>Name</span>
-          <input maxlength={100} value={name()} onInput={(e) => setName(e.currentTarget.value)} />
-        </label>
-        <button type="submit" class="block-btn" disabled={name().trim() === ""}>
-          Rename
-        </button>
-      </form>
-      <DeleteButton class="block-btn danger" onDelete={() => void remove()}>
-        <Icon name="trash" size={20} /> Delete group, keep its links
-      </DeleteButton>
-    </Sheet>
-  );
-}
-
-function OptionsSheet(props: { id: number; name: string; onClose: () => void }) {
-  const [name, setName] = createSignal(props.name);
-
-  const save = async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (await run(() => renamePotli(props.id, name()))) back();
-  };
-
-  const remove = async () => {
-    const ok = await run(async () => {
-      await deletePotli(props.id);
-      return true;
-    });
-    // Close this sheet and the potli screen together.
-    if (ok) back(2);
-  };
-
-  return (
-    <Sheet label="Potli options" onClose={() => props.onClose()}>
-      <form class="fields" onSubmit={save}>
-        <label class="field">
-          <span>Name</span>
-          <input maxlength={100} value={name()} onInput={(e) => setName(e.currentTarget.value)} />
-        </label>
-        <button type="submit" class="block-btn" disabled={name().trim() === ""}>
-          Rename
-        </button>
-      </form>
-      <button
-        type="button"
-        class="block-btn"
-        // Leave the sheet first so the new screen stacks above the potli.
-        onClick={() => backThen(() => go({ name: "rearrange", potliId: props.id }))}
-      >
-        <Icon name="sort" size={20} /> Rearrange links and groups
-      </button>
-      <Show when={props.id !== INBOX_ID}>
-        <DeleteButton class="block-btn danger" onDelete={() => void remove()}>
-          <Icon name="trash" size={20} /> Delete potli and its links
-        </DeleteButton>
-      </Show>
-    </Sheet>
+    <>
+      <div class="preview-scroll preview-note-body">
+        <Show when={props.link.title}>{(t) => <h2 class="note-title">{t()}</h2>}</Show>
+        <Show when={props.link.note}>{(n) => <p class="note-text">{n()}</p>}</Show>
+      </div>
+      <div class="preview-actions">
+        <EditButton readOnly={props.readOnly} onEdit={props.onEdit} />
+        <Show when={!props.readOnly}>
+          <button type="button" class="preview-btn primary" onClick={() => void copy()}>
+            <Icon name="copy" size={20} /> Copy
+          </button>
+        </Show>
+      </div>
+    </>
   );
 }

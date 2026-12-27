@@ -90,14 +90,6 @@ export default function Settings() {
           </button>
         </li>
         <li>
-          <button type="button" class="setting" onClick={() => go({ name: "vault" })}>
-            <span class="setting-title">Photo vault</span>
-            <span class="setting-value">
-              <Icon name="chevron" />
-            </span>
-          </button>
-        </li>
-        <li>
           <ConfirmButton
             class="setting danger-row"
             confirm={

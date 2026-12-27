@@ -6,7 +6,7 @@ use serde::Serialize;
 use super::image::{MAX_IMAGE_BYTES, sniff};
 use crate::db::now;
 use crate::links;
-use crate::models::Link;
+use crate::models::{Kind, Link, NewLink};
 use crate::validate::{self, MAX_TITLE};
 use crate::{Error, Result};
 
@@ -50,7 +50,8 @@ pub fn save(conn: &mut Connection, link_id: i64, found: &Found, currency: &str) 
     let tx = conn.transaction()?;
     // Only links have pages to preview; a photo's picture is the user's own.
     let exists: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM links WHERE id = ?1 AND kind = 'link')",
+        // A locked potli's rows are sealed: no preview ever writes into them.
+        "SELECT EXISTS(SELECT 1 FROM links WHERE id = ?1 AND kind = 'link' AND sealed IS NULL)",
         params![link_id],
         |r| r.get(0),
     )?;
@@ -78,14 +79,38 @@ pub fn save(conn: &mut Connection, link_id: i64, found: &Found, currency: &str) 
     links::get(conn, link_id)
 }
 
+/// A new photo item and its picture, together or not at all: a photo with
+/// no picture would be an empty tile.
+pub fn add_photo(conn: &mut Connection, input: &NewLink, bytes: &[u8]) -> Result<Link> {
+    if input.kind != Kind::Photo {
+        return Err(Error::Invalid(
+            "Only a photo is saved with its picture".into(),
+        ));
+    }
+    let (mime, bytes) = checked(bytes).ok_or_else(not_a_picture)?;
+    let tx = conn.transaction()?;
+    // links::add refuses a locked potli.
+    let photo = links::add(&tx, input)?;
+    put_image(&tx, photo.id, mime, bytes)?;
+    tx.commit()?;
+    links::get(conn, photo.id)
+}
+
+fn not_a_picture() -> Error {
+    Error::Invalid("That picture is not a JPEG, PNG, GIF or WebP under 1 MB".into())
+}
+
 /// Replaces a link's picture with one the user chose, or removes it with None.
+/// A photo's picture can be replaced but not removed.
 pub fn set_image(conn: &Connection, link_id: i64, bytes: Option<&[u8]>) -> Result<Link> {
-    links::get(conn, link_id)?;
+    let item = links::get(conn, link_id)?;
+    crate::lock::require_unlocked(conn, item.potli_id)?;
+    if bytes.is_none() && item.kind == Kind::Photo {
+        return Err(Error::Invalid("A photo needs its picture".into()));
+    }
     match bytes {
         Some(b) => {
-            let (mime, bytes) = checked(b).ok_or_else(|| {
-                Error::Invalid("That picture is not a JPEG, PNG, GIF or WebP under 1 MB".into())
-            })?;
+            let (mime, bytes) = checked(b).ok_or_else(not_a_picture)?;
             put_image(conn, link_id, mime, bytes)?;
         }
         None => {
@@ -131,7 +156,8 @@ pub fn image(conn: &Connection, link_id: i64) -> Result<Option<(String, Vec<u8>)
 pub fn missing(conn: &Connection) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare(
         "SELECT l.id FROM links l
-         WHERE l.kind = 'link' AND NOT EXISTS (SELECT 1 FROM link_images i WHERE i.link_id = l.id)
+         WHERE l.kind = 'link' AND l.sealed IS NULL
+           AND NOT EXISTS (SELECT 1 FROM link_images i WHERE i.link_id = l.id)
          ORDER BY l.created_at, l.id",
     )?;
     let rows = stmt.query_map([], |r| r.get(0))?;
@@ -141,13 +167,14 @@ pub fn missing(conn: &Connection) -> Result<Vec<i64>> {
 pub fn stats(conn: &Connection) -> Result<PreviewStats> {
     let missing: i64 = conn.query_row(
         "SELECT COUNT(*) FROM links l
-         WHERE l.kind = 'link' AND NOT EXISTS (SELECT 1 FROM link_images i WHERE i.link_id = l.id)",
+         WHERE l.kind = 'link' AND l.sealed IS NULL
+           AND NOT EXISTS (SELECT 1 FROM link_images i WHERE i.link_id = l.id)",
         [],
         |r| r.get(0),
     )?;
     let bytes: i64 = conn.query_row(
         "SELECT COALESCE(SUM(LENGTH(i.bytes)), 0) FROM link_images i
-         JOIN links l ON l.id = i.link_id WHERE l.kind = 'link'",
+         JOIN links l ON l.id = i.link_id WHERE l.kind = 'link' AND l.sealed IS NULL",
         [],
         |r| r.get(0),
     )?;
@@ -158,7 +185,8 @@ pub fn stats(conn: &Connection) -> Result<PreviewStats> {
 /// phone. Photos keep theirs: those cannot be fetched again.
 pub fn clear(conn: &Connection) -> Result<()> {
     conn.execute(
-        "DELETE FROM link_images WHERE link_id IN (SELECT id FROM links WHERE kind = 'link')",
+        // Sealed rows read as kind 'link' but may be photos: never touch them.
+        "DELETE FROM link_images WHERE link_id IN (SELECT id FROM links WHERE kind = 'link' AND sealed IS NULL)",
         [],
     )?;
     // VACUUM cannot run inside a transaction; the DELETE above has committed.
@@ -170,7 +198,6 @@ pub fn clear(conn: &Connection) -> Result<()> {
 mod tests {
     use super::*;
     use crate::db::open_in_memory;
-    use crate::models::NewLink;
     use crate::potlis::INBOX_ID;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest-of-file";
@@ -221,6 +248,49 @@ mod tests {
         // "Clear saved pictures" keeps the photo's own picture.
         assert!(image(&conn, photo.id).unwrap().is_some());
         assert!(image(&conn, l.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn photo_saves_with_its_picture_or_not_at_all() {
+        let mut conn = open_in_memory().unwrap();
+        let mut input = NewLink {
+            kind: Kind::Photo,
+            potli_id: INBOX_ID,
+            group_id: None,
+            url: String::new(),
+            title: Some("Sandals".into()),
+            note: None,
+            price: Some("450".into()),
+        };
+        let photo = add_photo(&mut conn, &input, PNG).unwrap();
+        assert!(photo.has_image);
+        assert_eq!(photo.kind, Kind::Photo);
+        assert_eq!(photo.price.as_deref(), Some("450"));
+
+        // A bad picture or a bad field saves nothing at all.
+        assert!(matches!(
+            add_photo(&mut conn, &input, b"not a picture"),
+            Err(Error::Invalid(_))
+        ));
+        input.potli_id = 9999;
+        assert!(add_photo(&mut conn, &input, PNG).is_err());
+        input.potli_id = INBOX_ID;
+        input.kind = Kind::Link;
+        assert!(matches!(
+            add_photo(&mut conn, &input, PNG),
+            Err(Error::Invalid(_))
+        ));
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM links", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+
+        // Its picture can change but not go away.
+        assert!(matches!(
+            set_image(&conn, photo.id, None),
+            Err(Error::Invalid(_))
+        ));
+        assert!(set_image(&conn, photo.id, Some(PNG)).unwrap().has_image);
     }
 
     #[test]

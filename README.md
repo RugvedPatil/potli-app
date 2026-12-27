@@ -14,12 +14,14 @@ No account. No cloud. No tracking.
 - **Open links:** tap to open in the default browser or matching app
 - **Potlis (groups):** create, rename, reorder, delete; each has an emoji and colour
 - **Link details:** title, note, optional price, done/bought tick
+- **Photos and text notes:** keep a photo (caption, optional price) or a note next to links in a potli; a photo is a resized copy and the original is never touched
 - **Inbox:** default potli for links saved without a group
 - **Search:** across titles, URLs and notes
 - **Export:** turn a potli into text, then copy it or send it through the share sheet
 - **Import:** paste any text containing links, preview, pick a potli, save
 - **Duplicate check:** warns if a link is already saved
 - **Backup:** export and restore the full database as a file
+- **Locked potlis:** encrypt one potli (AES-256-GCM, keys in Android Keystore); opens with a fingerprint or a recovery passphrase, closes after a minute idle or when Potli goes to the background; read-only, unsearchable and unshareable while locked; backups keep it encrypted
 - **Link previews (opt-in):** fetch a link's title and picture once, when it is saved, and keep them on the phone
 - **Light and dark mode**
 
@@ -63,7 +65,7 @@ potli-app/
 │   ├── App.tsx
 │   ├── screens/
 │   │   ├── Home.tsx              # All potlis
-│   │   ├── Potli.tsx             # Links in one potli
+│   │   ├── Potli.tsx             # Gallery: one potli's items
 │   │   ├── Import.tsx            # Paste, preview, save
 │   │   ├── Search.tsx
 │   │   └── Settings.tsx          # Theme, backup, restore
@@ -143,6 +145,31 @@ CREATE TABLE link_images (
   bytes       BLOB NOT NULL,
   fetched_at  INTEGER NOT NULL
 );
+
+-- Migration 005: links, photos and text notes share the table. A photo keeps
+-- its caption in title and its picture in link_images; a note keeps its text
+-- in note. url is '' for both.
+ALTER TABLE links ADD COLUMN kind TEXT NOT NULL DEFAULT 'link'
+    CHECK (kind IN ('link', 'photo', 'note'));
+
+-- Migration 006: Potli settings.
+ALTER TABLE potlis ADD COLUMN show_totals INTEGER NOT NULL DEFAULT 1
+    CHECK (show_totals IN (0, 1));
+
+-- Migration 007: locked potlis. Only wrapped copies of each potli's key are
+-- stored; while locked, a row keeps id, potli, group and position, and every
+-- other field is in `sealed` (pictures: their bytes are ciphertext).
+CREATE TABLE potli_locks (
+  potli_id     INTEGER PRIMARY KEY REFERENCES potlis(id) ON DELETE CASCADE,
+  lock_id      BLOB NOT NULL,
+  salt         BLOB NOT NULL,
+  rounds       INTEGER NOT NULL,
+  pass_wrapped BLOB NOT NULL,
+  bio_wrapped  BLOB,
+  locked_at    INTEGER NOT NULL
+);
+ALTER TABLE links ADD COLUMN sealed BLOB;
+ALTER TABLE link_groups ADD COLUMN sealed BLOB;
 ```
 
 SQLite needs `PRAGMA foreign_keys = ON` on each connection for the cascade to work.
@@ -176,7 +203,7 @@ https://example.com/watch/456
 - All data stays in the app's private storage.
 - Opened links load in the browser or another app, not inside Potli.
 - Potli's only network request is the link preview fetch. It runs only when you ask: automatically on save once you turn it on in Settings → Link previews (off by default), or when you tap Refetch or Fetch missing previews.
-- Exported text and backup files are not encrypted.
+- Exported text and backup files are not encrypted, except locked potlis: a backup keeps them encrypted, and only their passphrase opens them on another phone.
 
 ### Link previews
 

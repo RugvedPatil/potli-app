@@ -1,11 +1,9 @@
 package com.zenith.potli
 
 import android.app.Activity
-import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -14,16 +12,16 @@ import android.graphics.Matrix
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.media.ExifInterface
-import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
-import android.provider.DocumentsContract
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.util.Base64
 import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import app.tauri.annotation.ActivityCallback
@@ -33,6 +31,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
 import java.util.UUID
@@ -45,24 +44,24 @@ import javax.crypto.Cipher
  * Needs no permissions: the photo picker, the camera app and the document
  * picker each grant access to just what the user chose. Files handed to
  * Rust live in this app's private cache and Rust deletes them after reading.
- * The photo vault is the exception: its decrypted bytes go over the bridge
- * in memory and never touch the disk (see Vault.kt).
+ * Locked potlis are the exception: their keys and crypto live here (see
+ * Locks.kt), and decrypted pieces cross the bridge in memory only.
  */
 @TauriPlugin
 class PotliPlugin(private val activity: Activity) : Plugin(activity) {
   private var sharedText: String? = null
-  private val vault = Vault(activity)
-  // Originals of the last import, deleted only once Rust has saved the records.
-  private val pendingOriginals = mutableListOf<Uri>()
-  private var pendingDelete = Triple(0, 0, 0) // media, others deleted, others kept
+  private val locks = Locks()
 
   override fun load(webView: WebView) {
     readShare(activity.intent)
   }
 
-  // Leaving the app locks the vault, unless Potli itself opened a picker.
+  // Leaving the app closes every open potli, unless Potli itself showed a prompt.
   override fun onStop() {
-    if (!vault.away) vault.lock()
+    if (!locks.away) {
+      locks.close(null)
+      secureWindow()
+    }
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -106,6 +105,31 @@ class PotliPlugin(private val activity: Activity) : Plugin(activity) {
   fun shareText(invoke: Invoke) {
     val text = invoke.getArgs().getString("text", "") ?: ""
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+    activity.startActivity(Intent.createChooser(send, null))
+    invoke.resolve()
+  }
+
+  /** Shares one picture from cache/share/ (Rust wrote it), with optional text. */
+  @Command
+  fun shareImage(invoke: Invoke) {
+    val args = invoke.getArgs()
+    val file = File(args.getString("path", "") ?: "").canonicalFile
+    val mime = args.getString("mime", "image/jpeg") ?: "image/jpeg"
+    val text = args.getString("text", null)
+    // Only the share folder: nothing else in the app may leave through here.
+    val allowed = File(activity.cacheDir, "share").canonicalFile
+    if (file.parentFile != allowed || !file.isFile || !mime.startsWith("image/")) {
+      invoke.reject("Could not share that photo")
+      return
+    }
+    val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+    val send = Intent(Intent.ACTION_SEND)
+      .setType(mime)
+      .putExtra(Intent.EXTRA_STREAM, uri)
+      .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    // ClipData carries the read grant through the chooser to the chosen app.
+    send.clipData = ClipData.newRawUri(null, uri)
+    if (!text.isNullOrBlank()) send.putExtra(Intent.EXTRA_TEXT, text)
     activity.startActivity(Intent.createChooser(send, null))
     invoke.resolve()
   }
@@ -221,68 +245,269 @@ class PotliPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  // ---- Photo vault ---------------------------------------------------------
+  // ---- Locked potlis --------------------------------------------------------
 
   @Command
-  fun vaultState(invoke: Invoke) {
-    val keyguard = activity.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-    invoke.resolve(
-      JSObject()
-        .put("supported", Build.VERSION.SDK_INT >= 30)
-        .put("deviceSecure", keyguard.isDeviceSecure)
-        .put("setUp", vault.isSetUp())
-        .put("unlocked", vault.isUnlocked())
-    )
+  fun lockIsOpen(invoke: Invoke) {
+    val id = invoke.getArgs().getLong("potliId")
+    invoke.resolve(JSObject().put("open", locks.isOpen(id)).put("fingerprint", fingerprintReady()))
   }
 
-  /** Creates the vault key after a fingerprint or screen-lock check. Resolves `{ok}`. */
   @Command
-  fun vaultSetUp(invoke: Invoke) {
-    if (Build.VERSION.SDK_INT < 30) {
-      invoke.reject(NEEDS_ANDROID_11)
-      return
-    }
-    val (cipher, key) = try {
-      vault.beginSetUp()
-    } catch (e: Exception) {
-      invoke.reject(e.message ?: "Could not set up the vault")
-      return
-    }
-    confirm(invoke, cipher, "Turn on the photo vault") { vault.finishSetUp(it, key) }
+  fun lockTouch(invoke: Invoke) {
+    locks.touch()
+    invoke.resolve()
   }
 
-  /** Opens the vault after a fingerprint or screen-lock check. Resolves `{ok}`. */
+  /** Wipes one open potli's key, or all of them when `potliId` is null. */
   @Command
-  fun vaultUnlock(invoke: Invoke) {
-    if (Build.VERSION.SDK_INT < 30) {
-      invoke.reject(NEEDS_ANDROID_11)
-      return
+  fun lockClose(invoke: Invoke) {
+    val args = invoke.getArgs()
+    locks.close(if (args.isNull("potliId")) null else args.getLong("potliId"))
+    secureWindow()
+    invoke.resolve()
+  }
+
+  @Command
+  fun lockForget(invoke: Invoke) {
+    val id = invoke.getArgs().getLong("potliId")
+    background(invoke) {
+      locks.forget(id)
+      secureWindow()
+      invoke.resolve()
     }
-    val cipher = try {
-      vault.beginUnlock()
-    } catch (e: Exception) {
-      invoke.reject(e.message ?: Vault.UNREADABLE)
-      return
-    }
-    confirm(invoke, cipher, "Unlock the photo vault") { vault.finishUnlock(it) }
   }
 
   /**
-   * The system prompt: strong fingerprint or face, or the phone's PIN,
-   * pattern or password. The key only works with the cipher it approves.
-   * Cancelling resolves `{ok: false}`; failures reject with Android's text.
+   * A new key for a potli: wrapped by the passphrase, then (if the phone has
+   * a strong fingerprint) by a fingerprint key after the prompt. Resolves
+   * `{ok, lockId, salt, passWrapped, bioWrapped}`; ok false if cancelled.
+   * The key stays open, so the potli can be sealed right away.
+   */
+  @Command
+  fun lockCreate(invoke: Invoke) {
+    if (Build.VERSION.SDK_INT < 30) {
+      invoke.reject(NEEDS_ANDROID_11)
+      return
+    }
+    val args = invoke.getArgs()
+    val id = args.getLong("potliId")
+    val passphrase = (args.getString("passphrase") ?: "").toCharArray()
+    val rounds = args.getInt("rounds")
+    background(invoke) {
+      val created = try {
+        locks.create(passphrase, rounds)
+      } finally {
+        passphrase.fill('\u0000')
+      }
+      val reply = JSObject()
+        .put("ok", true)
+        .put("lockId", b64(created.lockId))
+        .put("salt", b64(created.salt))
+        .put("passWrapped", b64(created.passWrapped))
+      val withoutFingerprint = {
+        locks.put(id, created.key)
+        secureWindow()
+        invoke.resolve(reply.put("bioWrapped", JSONObject.NULL))
+      }
+      if (!fingerprintReady()) {
+        withoutFingerprint()
+        return@background
+      }
+      val cipher = locks.bioEncryptCipher(id)
+      prompt("Lock with your fingerprint", "Skip fingerprint", cipher) { result ->
+        when (result) {
+          is Prompt.Approved -> background(invoke) {
+            val bio = locks.finishBio(result.cipher, created.key, created.lockId)
+            locks.put(id, created.key)
+            secureWindow()
+            invoke.resolve(reply.put("bioWrapped", b64(bio)))
+          }
+          Prompt.Negative -> background(invoke) {
+            locks.forget(id)
+            withoutFingerprint()
+          }
+          Prompt.Cancelled -> background(invoke) {
+            created.key.fill(0)
+            locks.forget(id)
+            invoke.resolve(JSObject().put("ok", false))
+          }
+          is Prompt.Failed -> background(invoke) {
+            created.key.fill(0)
+            locks.forget(id)
+            invoke.reject(result.message)
+          }
+        }
+      }
+    }
+  }
+
+  /** Fingerprint unlock. Resolves `{result}`: open, passphrase, invalidated or cancelled. */
+  @Command
+  fun lockUnlock(invoke: Invoke) {
+    if (Build.VERSION.SDK_INT < 30) {
+      invoke.reject(NEEDS_ANDROID_11)
+      return
+    }
+    val args = invoke.getArgs()
+    val id = args.getLong("potliId")
+    val lockId = b64(args.getString("lockId") ?: "")
+    val wrapped = b64(args.getString("bioWrapped") ?: "")
+    val answer = { r: String -> invoke.resolve(JSObject().put("result", r)) }
+    if (!fingerprintReady()) {
+      answer("passphrase")
+      return
+    }
+    val cipher = try {
+      locks.bioDecryptCipher(id, wrapped)
+    } catch (e: KeyPermanentlyInvalidatedException) {
+      null
+    }
+    if (cipher == null) {
+      answer("invalidated")
+      return
+    }
+    prompt("Unlock with your fingerprint", "Use passphrase", cipher) { result ->
+      when (result) {
+        is Prompt.Approved -> background(invoke) {
+          locks.openWithBio(id, result.cipher, wrapped, lockId)
+          secureWindow()
+          answer("open")
+        }
+        Prompt.Negative -> answer("passphrase")
+        Prompt.Cancelled -> answer("cancelled")
+        is Prompt.Failed -> invoke.reject(result.message)
+      }
+    }
+  }
+
+  @Command
+  fun lockUnlockPass(invoke: Invoke) {
+    val args = invoke.getArgs()
+    val id = args.getLong("potliId")
+    val passphrase = (args.getString("passphrase") ?: "").toCharArray()
+    val salt = b64(args.getString("salt") ?: "")
+    val rounds = args.getInt("rounds")
+    val wrapped = b64(args.getString("passWrapped") ?: "")
+    val lockId = b64(args.getString("lockId") ?: "")
+    background(invoke) {
+      try {
+        locks.openWithPass(id, passphrase, salt, rounds, wrapped, lockId)
+      } finally {
+        passphrase.fill('\u0000')
+      }
+      secureWindow()
+      invoke.resolve()
+    }
+  }
+
+  /** A new fingerprint key for an open potli. Resolves `{ok, bioWrapped}`. */
+  @Command
+  fun lockRewrap(invoke: Invoke) {
+    if (Build.VERSION.SDK_INT < 30 || !fingerprintReady()) {
+      invoke.resolve(JSObject().put("ok", false))
+      return
+    }
+    val args = invoke.getArgs()
+    val id = args.getLong("potliId")
+    val lockId = b64(args.getString("lockId") ?: "")
+    background(invoke) {
+      val cipher = locks.bioEncryptCipher(id)
+      prompt("Use your fingerprint again", "Not now", cipher) { result ->
+        when (result) {
+          is Prompt.Approved -> background(invoke) {
+            val key = locks.copyKey(id)
+            try {
+              val bio = locks.finishBio(result.cipher, key, lockId)
+              invoke.resolve(JSObject().put("ok", true).put("bioWrapped", b64(bio)))
+            } finally {
+              key.fill(0)
+            }
+          }
+          is Prompt.Failed, Prompt.Negative, Prompt.Cancelled -> background(invoke) {
+            // The new Keystore key was never used: remove it, keep the potli open.
+            locks.deleteKeystoreKey(id)
+            invoke.resolve(JSObject().put("ok", false))
+          }
+        }
+      }
+    }
+  }
+
+  @Command
+  fun lockSeal(invoke: Invoke) = pieces(invoke) { id, lockId, tag, data -> locks.seal(id, lockId, tag, data) }
+
+  @Command
+  fun lockOpen(invoke: Invoke) = pieces(invoke) { id, lockId, tag, data -> locks.open(id, lockId, tag, data) }
+
+  // Each piece in, each piece out, same order. Base64 both ways.
+  private fun pieces(invoke: Invoke, work: (Long, ByteArray, String, ByteArray) -> ByteArray) {
+    val args = invoke.getArgs()
+    val id = args.getLong("potliId")
+    val lockId = b64(args.getString("lockId") ?: "")
+    val parts = args.getJSONArray("parts")
+    background(invoke) {
+      val out = JSArray()
+      for (i in 0 until parts.length()) {
+        val part = parts.getJSONObject(i)
+        out.put(b64(work(id, lockId, part.getString("tag"), b64(part.getString("data")))))
+      }
+      invoke.resolve(JSObject().put("parts", out))
+    }
+  }
+
+  private fun fingerprintReady(): Boolean =
+    Build.VERSION.SDK_INT >= 30 &&
+      activity.getSystemService(BiometricManager::class.java)
+        .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+
+  /** Screenshots blocked, and the app blanked in Recents, while any potli is open. */
+  private fun secureWindow() {
+    val open = locks.anyOpen()
+    activity.runOnUiThread {
+      if (open) {
+        activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        idle.removeCallbacks(idleCheck)
+        idle.postDelayed(idleCheck, IDLE_CHECK_MS)
+      } else {
+        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        idle.removeCallbacks(idleCheck)
+      }
+    }
+  }
+
+  // Wipes keys a minute after the last touch, even if the UI never asks.
+  private val idle = Handler(Looper.getMainLooper())
+  private val idleCheck: Runnable = Runnable {
+    locks.expireIfIdle()
+    secureWindow()
+  }
+
+  private sealed class Prompt {
+    class Approved(val cipher: Cipher) : Prompt()
+    object Negative : Prompt()
+    object Cancelled : Prompt()
+    class Failed(val message: String) : Prompt()
+  }
+
+  /**
+   * The system fingerprint prompt, bound to one cipher operation: the key
+   * only works with the cipher it approves. The negative button is the way
+   * out to the passphrase (or to skipping, when making a lock).
    */
   @RequiresApi(30)
-  private fun confirm(invoke: Invoke, cipher: Cipher, title: String, done: (Cipher) -> Unit) {
+  private fun prompt(title: String, negative: String, cipher: Cipher, done: (Prompt) -> Unit) {
     activity.runOnUiThread {
-      vault.away = true
+      locks.away = true
+      val finish = { r: Prompt ->
+        locks.away = false
+        locks.touch()
+        done(r)
+      }
       val prompt = BiometricPrompt.Builder(activity)
         .setTitle(title)
-        .setSubtitle("Use your fingerprint or screen lock")
-        .setAllowedAuthenticators(
-          BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        )
+        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+        .setNegativeButton(negative, activity.mainExecutor) { _, _ -> finish(Prompt.Negative) }
         .build()
       prompt.authenticate(
         BiometricPrompt.CryptoObject(cipher),
@@ -290,246 +515,23 @@ class PotliPlugin(private val activity: Activity) : Plugin(activity) {
         activity.mainExecutor,
         object : BiometricPrompt.AuthenticationCallback() {
           override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-            vault.away = false
             val approved = result.cryptoObject?.cipher
-            if (approved == null) {
-              invoke.reject("The phone did not approve the vault key")
-              return
-            }
-            background(invoke) {
-              done(approved)
-              invoke.resolve(JSObject().put("ok", true))
-            }
+            finish(if (approved == null) Prompt.Failed("The phone did not approve the key") else Prompt.Approved(approved))
           }
 
           override fun onAuthenticationError(code: Int, message: CharSequence) {
-            vault.away = false
-            when (code) {
-              // No negative button: the screen-lock option takes its place.
-              BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED,
-              BiometricPrompt.BIOMETRIC_ERROR_CANCELED ->
-                invoke.resolve(JSObject().put("ok", false))
-              else -> invoke.reject(message.toString())
-            }
+            finish(
+              when (code) {
+                BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED,
+                BiometricPrompt.BIOMETRIC_ERROR_CANCELED -> Prompt.Cancelled
+                else -> Prompt.Failed(message.toString())
+              }
+            )
           }
           // A single unrecognised finger: the prompt stays up and says so.
         },
       )
     }
-  }
-
-  @Command
-  fun vaultLock(invoke: Invoke) {
-    vault.lock()
-    invoke.resolve()
-  }
-
-  @Command
-  fun vaultErase(invoke: Invoke) {
-    background(invoke) {
-      vault.erase()
-      pendingOriginals.clear()
-      invoke.resolve()
-    }
-  }
-
-  /** Blocks screenshots and blanks the app in Recents while the vault is open. */
-  @Command
-  fun vaultSecure(invoke: Invoke) {
-    val on = invoke.getArgs().getBoolean("on", false)
-    activity.runOnUiThread {
-      if (on) {
-        activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-      } else {
-        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-      }
-      invoke.resolve()
-    }
-  }
-
-  /** Picks photos and encrypts copies. Resolves `{items, failed}`; originals stay. */
-  @Command
-  fun vaultImport(invoke: Invoke) {
-    if (!vault.isUnlocked()) {
-      invoke.reject(Vault.LOCKED)
-      return
-    }
-    // The document picker, not the photo picker: its answers map to MediaStore
-    // entries that Android lets us ask to delete.
-    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
-      .addCategory(Intent.CATEGORY_OPENABLE)
-      .setType("image/*")
-      .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-    vault.away = true
-    startActivityForResult(invoke, intent, "vaultPicked")
-  }
-
-  @ActivityCallback
-  fun vaultPicked(invoke: Invoke, result: ActivityResult) {
-    vault.away = false
-    vault.touch()
-    val data = result.data
-    val uris = mutableListOf<Uri>()
-    if (result.resultCode == Activity.RESULT_OK && data != null) {
-      val clip = data.clipData
-      if (clip != null) {
-        for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let(uris::add)
-      } else {
-        data.data?.let(uris::add)
-      }
-    }
-    background(invoke) {
-      synchronized(pendingOriginals) { pendingOriginals.clear() }
-      val items = JSArray()
-      var failed = 0
-      for (uri in uris.take(MAX_VAULT_IMPORT)) {
-        try {
-          val item = vault.importPhoto(activity.contentResolver, uri)
-          items.put(
-            JSObject()
-              .put("id", item.id)
-              .put("mime", item.mime)
-              .put("bytes", item.bytes)
-              .put("width", item.width)
-              .put("height", item.height)
-          )
-          synchronized(pendingOriginals) { pendingOriginals.add(uri) }
-        } catch (e: Exception) {
-          if (e.message == Vault.LOCKED) throw e
-          failed += 1
-        }
-      }
-      failed += maxOf(0, uris.size - MAX_VAULT_IMPORT)
-      invoke.resolve(JSObject().put("items", items).put("failed", failed))
-    }
-  }
-
-  /**
-   * Deletes the originals of the last import. Gallery photos go through
-   * Android's own "allow Potli to delete" dialog. Resolves `{deleted, kept}`.
-   */
-  @Command
-  fun vaultDeleteOriginals(invoke: Invoke) {
-    val uris = synchronized(pendingOriginals) { pendingOriginals.toList().also { pendingOriginals.clear() } }
-    val media = mutableListOf<Uri>()
-    var othersDeleted = 0
-    var othersKept = 0
-    for (uri in uris) {
-      val asMedia = if (Build.VERSION.SDK_INT >= 30) mediaUri(uri) else null
-      when {
-        asMedia != null -> media.add(asMedia)
-        deleteDocument(uri) -> othersDeleted += 1
-        else -> othersKept += 1
-      }
-    }
-    if (media.isEmpty() || Build.VERSION.SDK_INT < 30) {
-      invoke.resolve(JSObject().put("deleted", othersDeleted).put("kept", othersKept + media.size))
-      return
-    }
-    try {
-      val request = MediaStore.createDeleteRequest(activity.contentResolver, media)
-      pendingDelete = Triple(media.size, othersDeleted, othersKept)
-      vault.away = true
-      startIntentSenderForResult(
-        invoke,
-        IntentSenderRequest.Builder(request.intentSender).build(),
-        "vaultOriginalsDeleted",
-      )
-    } catch (e: Exception) {
-      invoke.resolve(JSObject().put("deleted", othersDeleted).put("kept", othersKept + media.size))
-    }
-  }
-
-  @ActivityCallback
-  fun vaultOriginalsDeleted(invoke: Invoke, result: ActivityResult) {
-    vault.away = false
-    vault.touch()
-    val (media, othersDeleted, othersKept) = pendingDelete
-    val ok = result.resultCode == Activity.RESULT_OK
-    invoke.resolve(
-      JSObject()
-        .put("deleted", othersDeleted + if (ok) media else 0)
-        .put("kept", othersKept + if (ok) 0 else media)
-    )
-  }
-
-  /** `kind`: thumb or view. Resolves `{data}` as base64, decrypted in memory only. */
-  @Command
-  fun vaultRead(invoke: Invoke) {
-    val args = invoke.getArgs()
-    val id = args.getString("id", "") ?: ""
-    val kind = args.getString("kind", "") ?: ""
-    val mime = args.getString("mime", "") ?: ""
-    background(invoke) {
-      val bytes = when (kind) {
-        "thumb" -> vault.read(id, Vault.THUMB)
-        "view" -> vault.readViewable(id, mime).first
-        else -> throw IllegalArgumentException("Unknown kind")
-      }
-      invoke.resolve(JSObject().put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
-    }
-  }
-
-  /** Writes a decrypted copy to Pictures/Potli. The vault keeps its copy. */
-  @Command
-  fun vaultExport(invoke: Invoke) {
-    val args = invoke.getArgs()
-    val id = args.getString("id", "") ?: ""
-    val mime = args.getString("mime", "image/jpeg") ?: "image/jpeg"
-    if (Build.VERSION.SDK_INT < 29) {
-      invoke.reject("Saving to the gallery needs Android 10 or newer")
-      return
-    }
-    background(invoke) {
-      val bytes = vault.read(id, Vault.FULL)
-      val ext = mime.substringAfter("image/").substringBefore('+').take(8).ifEmpty { "jpg" }
-      val values = ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, "potli-${System.currentTimeMillis()}.$ext")
-        put(MediaStore.Images.Media.MIME_TYPE, mime)
-        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Potli")
-        put(MediaStore.Images.Media.IS_PENDING, 1)
-      }
-      val resolver = activity.contentResolver
-      val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-        ?: throw IllegalStateException("Could not save to the gallery")
-      try {
-        resolver.openOutputStream(uri, "w")?.use { it.write(bytes) }
-          ?: throw IllegalStateException("Could not save to the gallery")
-        resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-      } catch (e: Exception) {
-        resolver.delete(uri, null, null)
-        throw e
-      }
-      invoke.resolve()
-    }
-  }
-
-  @Command
-  fun vaultRemove(invoke: Invoke) {
-    val ids = invoke.getArgs().getJSONArray("ids")
-    background(invoke) {
-      vault.remove((0 until ids.length()).map { ids.getString(it) })
-      invoke.resolve()
-    }
-  }
-
-  // Picker answers are document URIs; MediaStore can name the same photo.
-  private fun mediaUri(uri: Uri): Uri? {
-    if (uri.authority == MediaStore.AUTHORITY) {
-      return if (uri.pathSegments.firstOrNull() == "picker") null else uri
-    }
-    return try {
-      if (Build.VERSION.SDK_INT >= 29) MediaStore.getMediaUri(activity, uri) else null
-    } catch (e: Exception) {
-      null
-    }
-  }
-
-  private fun deleteDocument(uri: Uri): Boolean = try {
-    DocumentsContract.isDocumentUri(activity, uri) &&
-      DocumentsContract.deleteDocument(activity.contentResolver, uri)
-  } catch (e: Exception) {
-    false
   }
 
   // Decoding and re-encoding a camera photo takes a moment: keep it off the UI thread.
@@ -617,8 +619,11 @@ class PotliPlugin(private val activity: Activity) : Plugin(activity) {
     private const val MAX_SIDE = 1024
     private const val MAX_IMAGE_BYTES = 1024 * 1024L
     private const val MAX_DOCUMENT_BYTES = 32 * 1024 * 1024L
-    private const val MAX_VAULT_IMPORT = 50
-    private const val NEEDS_ANDROID_11 = "The photo vault needs Android 11 or newer"
+    private const val NEEDS_ANDROID_11 = "Locking a potli needs Android 11 or newer"
+    private const val IDLE_CHECK_MS = 5_000L
+
+    private fun b64(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    private fun b64(text: String): ByteArray = Base64.decode(text, Base64.NO_WRAP)
   }
 }
 

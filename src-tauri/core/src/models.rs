@@ -13,6 +13,10 @@ pub struct Potli {
     /// Sum of prices in this potli, and of those marked done.
     pub total: f64,
     pub bought: f64,
+    /// Total, Bought and Left at the top of this potli's gallery.
+    pub show_totals: bool,
+    /// Encrypted: its items open only after a fingerprint or the passphrase.
+    pub locked: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -61,3 +61,11 @@ export function sharedTitle(text: string, url: string | null): string | null {
   if (rest === "" || rest.length > 300 || /https?:\/\//i.test(rest)) return null;
   return rest;
 }
+
+/** How an item is named in lists: its title, else its site, "Photo" or the note's first line. */
+export function itemLabel(item: { kind: "link" | "photo" | "note"; title: string | null; url: string; note: string | null }): string {
+  if (item.title) return item.title;
+  if (item.kind === "link") return domain(item.url);
+  if (item.kind === "photo") return "Photo";
+  return item.note?.split("\n").find((line) => line.trim() !== "")?.trim() ?? "Note";
+}

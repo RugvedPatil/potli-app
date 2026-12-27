@@ -10,14 +10,17 @@ import {
   INBOX_ID,
 } from "../lib/api";
 import { dragRows, moved } from "../lib/drag";
-import { domain } from "../lib/format";
+import { itemLabel } from "../lib/format";
 import { back } from "../lib/nav";
 import { run } from "../lib/store";
-import type { Section } from "../lib/types";
+import type { Kind, Section } from "../lib/types";
 import Icon from "../components/Icon";
 import Sheet from "../components/Sheet";
 
-type Item = { kind: "group" | "link"; id: number; label: string };
+/** `type` is the item's kind (link, photo, note); groups have none. */
+type Item = { kind: "group" | "link"; id: number; label: string; type?: Kind };
+
+const typeIcon = { link: "link", photo: "image", note: "note" } as const;
 
 /** Links and groups of one potli. Dragging a group header carries its links. */
 export function RearrangePotli(props: { potliId: number }) {
@@ -39,14 +42,14 @@ export function RearrangePotli(props: { potliId: number }) {
     });
     if (!loaded) return;
     setName(loaded.p.name);
-    const label = (l: (typeof loaded.links)[number]) => l.title ?? domain(l.url);
+
     const flat: Item[] = loaded.links
       .filter((l) => l.groupId === null)
-      .map((l) => ({ kind: "link", id: l.id, label: label(l) }));
+      .map((l) => ({ kind: "link", id: l.id, label: itemLabel(l), type: l.kind }));
     for (const g of loaded.groups) {
       flat.push({ kind: "group", id: g.id, label: g.name });
       for (const l of loaded.links.filter((x) => x.groupId === g.id)) {
-        flat.push({ kind: "link", id: l.id, label: label(l) });
+        flat.push({ kind: "link", id: l.id, label: itemLabel(l), type: l.kind });
       }
     }
     setItems(flat);
@@ -127,7 +130,7 @@ export function RearrangePotli(props: { potliId: number }) {
           </button>
         </header>
         <h1 class="screen-heading">Rearrange {name()}</h1>
-        <p class="screen-sub">Drag a handle to move a link or a group.</p>
+        <p class="screen-sub">Drag a handle to move an item or a group.</p>
         <Rows items={items()} dragging={dragging()} onStart={start} ref={(el) => (list = el)} />
         <Show when={items().length === 0}>
           <p class="empty">Nothing to rearrange yet.</p>
@@ -229,6 +232,13 @@ function Rows(props: {
             class="arrange-row"
             classList={{ group: item.kind === "group", lifted: props.dragging === item }}
           >
+            <Show when={item.type}>
+              {(t) => (
+                <span class="arrange-type" aria-label={t()}>
+                  <Icon name={typeIcon[t()]} size={20} />
+                </span>
+              )}
+            </Show>
             <span class="arrange-label">{item.label}</span>
             <button
               type="button"

@@ -9,8 +9,12 @@ import Search from "./screens/Search";
 import Settings from "./screens/Settings";
 import Previews from "./screens/Previews";
 import Backup from "./screens/Backup";
-import Vault from "./screens/Vault";
+import LockPotli from "./screens/LockPotli";
 import LinkEditor from "./components/LinkEditor";
+import NoteEditor from "./screens/NoteEditor";
+import PhotoEditor from "./screens/PhotoEditor";
+import PotliSettings from "./screens/PotliSettings";
+import Groups from "./screens/Groups";
 import { RearrangePotli, RearrangePotlis } from "./screens/Rearrange";
 
 /**
@@ -36,13 +40,33 @@ async function checkShared() {
 }
 
 export default function App() {
-  const potliId = () => {
+  const potli = () => {
     const s = screen();
-    return s.name === "potli" ? s.id : undefined;
+    return s.name === "potli" ? s : undefined;
   };
   const newLink = () => {
     const s = screen();
     return s.name === "new-link" ? s : undefined;
+  };
+  const photo = () => {
+    const s = screen();
+    return s.name === "photo" ? s : undefined;
+  };
+  const note = () => {
+    const s = screen();
+    return s.name === "note" ? s : undefined;
+  };
+  const potliSettings = () => {
+    const s = screen();
+    return s.name === "potli-settings" ? s.potliId : undefined;
+  };
+  const lockScreen = () => {
+    const s = screen();
+    return s.name === "lock-potli" ? s.potliId : undefined;
+  };
+  const groupsOf = () => {
+    const s = screen();
+    return s.name === "groups" ? s.potliId : undefined;
   };
   const rearrange = () => {
     const s = screen();
@@ -72,8 +96,8 @@ export default function App() {
         <Match when={screen().name === "home"}>
           <Home />
         </Match>
-        <Match when={potliId()} keyed>
-          {(id) => <PotliScreen id={id} />}
+        <Match when={potli()} keyed>
+          {(s) => <PotliScreen id={s.id} itemId={s.itemId} />}
         </Match>
         <Match when={screen().name === "search"}>
           <Search />
@@ -87,19 +111,32 @@ export default function App() {
         <Match when={screen().name === "backup"}>
           <Backup />
         </Match>
-        <Match when={screen().name === "vault"}>
-          <Vault />
+        <Match when={lockScreen()} keyed>
+          {(id) => <LockPotli potliId={id} />}
         </Match>
         <Match when={newLink()} keyed>
           {(s) => (
             <LinkEditor
               link={null}
               potliId={s.potliId}
+              groupId={s.groupId}
               url={s.url}
               title={s.title}
               onClose={() => undefined}
             />
           )}
+        </Match>
+        <Match when={photo()} keyed>
+          {(s) => <PhotoEditor potliId={s.potliId} groupId={s.groupId} item={s.item} />}
+        </Match>
+        <Match when={note()} keyed>
+          {(s) => <NoteEditor potliId={s.potliId} groupId={s.groupId} item={s.item} />}
+        </Match>
+        <Match when={potliSettings()} keyed>
+          {(id) => <PotliSettings potliId={id} />}
+        </Match>
+        <Match when={groupsOf()} keyed>
+          {(id) => <Groups potliId={id} />}
         </Match>
         <Match when={rearrange()} keyed>
           {(id) => <RearrangePotli potliId={id} />}

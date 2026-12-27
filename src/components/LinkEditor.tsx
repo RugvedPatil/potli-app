@@ -36,6 +36,8 @@ const looksLikeUrl = (s: string) => /^https?:\/\/\S+$/i.test(s.trim());
 export default function LinkEditor(props: {
   link: Link | null;
   potliId: number;
+  /** New link: start in this group (the gallery tab it was added from). */
+  groupId?: number | null;
   /** Prefilled link and title, from Share → Potli. */
   url?: string;
   title?: string;
@@ -50,7 +52,9 @@ export default function LinkEditor(props: {
   const [price, setPrice] = createSignal(editing?.price ?? "");
   const [note, setNote] = createSignal(editing?.note ?? "");
   const [potliId, setPotliId] = createSignal(editing?.potliId ?? props.potliId);
-  const [groupId, setGroupId] = createSignal<number | null>(editing?.groupId ?? null);
+  const [groupId, setGroupId] = createSignal<number | null>(
+    editing ? editing.groupId : (props.groupId ?? null),
+  );
   const [done, setDone] = createSignal(editing?.done ?? false);
   const [picture, setPicture] = createSignal<PictureChoice>(
     editing?.hasImage ? { kind: "saved", linkId: editing.id } : { kind: "none" },
@@ -273,7 +277,8 @@ export default function LinkEditor(props: {
       <label class="field">
         <span>Potli</span>
         <select value={potliId()} onChange={(e) => changePotli(Number(e.currentTarget.value))}>
-          <For each={potlis.error ? [] : potlis()}>
+          {/* Nothing can be saved into a locked potli. */}
+          <For each={(potlis.error ? [] : (potlis() ?? [])).filter((p) => !p.locked || p.id === potliId())}>
             {(p) => (
               <option value={p.id} selected={p.id === potliId()}>
                 {p.name}

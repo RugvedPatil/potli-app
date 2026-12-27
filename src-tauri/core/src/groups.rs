@@ -8,7 +8,7 @@ use crate::db::now;
 use crate::links::{require_group, require_potli};
 use crate::models::{Group, Section};
 use crate::validate::{self, MAX_NAME};
-use crate::{Error, Result};
+use crate::{Error, Result, lock};
 
 const SELECT: &str = "SELECT id, potli_id, name, position, collapsed, created_at FROM link_groups";
 
@@ -46,6 +46,7 @@ pub fn create(conn: &mut Connection, potli_id: i64, name: &str, link_ids: &[i64]
     let name = validate::required("Group name", name, MAX_NAME)?;
     let tx = conn.transaction()?;
     require_potli(&tx, potli_id)?;
+    lock::require_unlocked(&tx, potli_id)?;
     tx.execute(
         "INSERT INTO link_groups (potli_id, name, position, created_at)
          VALUES (?1, ?2, (SELECT COALESCE(MAX(position), -1) + 1 FROM link_groups WHERE potli_id = ?1), ?3)",
@@ -59,6 +60,7 @@ pub fn create(conn: &mut Connection, potli_id: i64, name: &str, link_ids: &[i64]
 
 pub fn rename(conn: &Connection, id: i64, name: &str) -> Result<Group> {
     let name = validate::required("Group name", name, MAX_NAME)?;
+    lock::require_unlocked(conn, get(conn, id)?.potli_id)?;
     let n = conn.execute(
         "UPDATE link_groups SET name = ?1 WHERE id = ?2",
         params![name, id],
@@ -70,6 +72,7 @@ pub fn rename(conn: &Connection, id: i64, name: &str) -> Result<Group> {
 }
 
 pub fn set_collapsed(conn: &Connection, id: i64, collapsed: bool) -> Result<Group> {
+    lock::require_unlocked(conn, get(conn, id)?.potli_id)?;
     let n = conn.execute(
         "UPDATE link_groups SET collapsed = ?1 WHERE id = ?2",
         params![collapsed, id],
@@ -82,10 +85,35 @@ pub fn set_collapsed(conn: &Connection, id: i64, collapsed: bool) -> Result<Grou
 
 /// Deletes the group only; its links stay in the potli, ungrouped.
 pub fn delete(conn: &Connection, id: i64) -> Result<()> {
+    lock::require_unlocked(conn, get(conn, id)?.potli_id)?;
     let n = conn.execute("DELETE FROM link_groups WHERE id = ?1", params![id])?;
     if n == 0 {
         return Err(Error::NotFound);
     }
+    Ok(())
+}
+
+/// Sets the order of a potli's groups. `ids` must be exactly its groups.
+pub fn reorder(conn: &mut Connection, potli_id: i64, ids_in_order: &[i64]) -> Result<()> {
+    let tx = conn.transaction()?;
+    require_potli(&tx, potli_id)?;
+    lock::require_unlocked(&tx, potli_id)?;
+    let have: HashSet<i64> = ids(
+        &tx,
+        "SELECT id FROM link_groups WHERE potli_id = ?1",
+        potli_id,
+    )?;
+    let given: HashSet<i64> = ids_in_order.iter().copied().collect();
+    if given.len() != ids_in_order.len() || given != have {
+        return Err(stale());
+    }
+    for (pos, id) in ids_in_order.iter().enumerate() {
+        tx.execute(
+            "UPDATE link_groups SET position = ?1 WHERE id = ?2",
+            params![pos as i64, id],
+        )?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -98,6 +126,7 @@ pub fn move_links(
 ) -> Result<()> {
     let tx = conn.transaction()?;
     require_potli(&tx, potli_id)?;
+    lock::require_unlocked(&tx, potli_id)?;
     require_group(&tx, group_id, potli_id)?;
     set_group(&tx, potli_id, group_id, link_ids)?;
     tx.commit()?;
@@ -128,6 +157,7 @@ fn set_group(
 pub fn arrange(conn: &mut Connection, potli_id: i64, sections: &[Section]) -> Result<()> {
     let tx = conn.transaction()?;
     require_potli(&tx, potli_id)?;
+    lock::require_unlocked(&tx, potli_id)?;
 
     let group_ids: HashSet<i64> = ids(
         &tx,
@@ -238,6 +268,61 @@ mod tests {
         delete(&conn, g.id).unwrap();
         // The link survives, ungrouped.
         assert_eq!(links::get(&conn, a).unwrap().group_id, None);
+    }
+
+    #[test]
+    fn deleting_a_group_keeps_every_kind_of_item() {
+        let mut conn = open_in_memory().unwrap();
+        let g = create(&mut conn, INBOX_ID, "Ideas", &[]).unwrap();
+        let mut ids = vec![];
+        for (kind, url, title) in [
+            (crate::models::Kind::Link, "https://a.com", None),
+            (crate::models::Kind::Photo, "", Some("Sunset")),
+            (crate::models::Kind::Note, "", Some("Packing")),
+        ] {
+            let input = NewLink {
+                kind,
+                potli_id: INBOX_ID,
+                group_id: Some(g.id),
+                url: url.into(),
+                title: title.map(Into::into),
+                note: None,
+                price: None,
+            };
+            ids.push(links::add(&conn, &input).unwrap().id);
+        }
+        delete(&conn, g.id).unwrap();
+        for id in ids {
+            let item = links::get(&conn, id).unwrap();
+            assert_eq!(item.group_id, None, "item {id} moved to No group");
+        }
+    }
+
+    #[test]
+    fn reorder_sets_group_order_and_refuses_a_stale_list() {
+        let mut conn = open_in_memory().unwrap();
+        let a = create(&mut conn, INBOX_ID, "A", &[]).unwrap().id;
+        let b = create(&mut conn, INBOX_ID, "B", &[]).unwrap().id;
+        let c = create(&mut conn, INBOX_ID, "C", &[]).unwrap().id;
+        reorder(&mut conn, INBOX_ID, &[c, a, b]).unwrap();
+        let names: Vec<String> = list(&conn, INBOX_ID)
+            .unwrap()
+            .into_iter()
+            .map(|g| g.name)
+            .collect();
+        assert_eq!(names, ["C", "A", "B"]);
+        // Missing, repeated or foreign ids change nothing.
+        let other = potli(&conn);
+        let d = create(&mut conn, other, "D", &[]).unwrap().id;
+        for bad in [vec![a, b], vec![a, a, b, c], vec![a, b, c, d]] {
+            assert!(reorder(&mut conn, INBOX_ID, &bad).is_err());
+        }
+        let names: Vec<String> = list(&conn, INBOX_ID)
+            .unwrap()
+            .into_iter()
+            .map(|g| g.name)
+            .collect();
+        assert_eq!(names, ["C", "A", "B"]);
     }
 
     #[test]
