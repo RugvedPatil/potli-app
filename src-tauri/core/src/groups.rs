@@ -198,6 +198,7 @@ mod tests {
         links::add(
             conn,
             &NewLink {
+                kind: crate::models::Kind::Link,
                 potli_id,
                 group_id: None,
                 url: url.into(),

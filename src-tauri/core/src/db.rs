@@ -12,6 +12,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/002_link_images.sql"),
     include_str!("../../migrations/003_groups.sql"),
     include_str!("../../migrations/004_vault.sql"),
+    include_str!("../../migrations/005_items.sql"),
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -77,6 +78,68 @@ mod tests {
             .query_row("SELECT name FROM potlis WHERE id = 1", [], |r| r.get(0))
             .unwrap();
         assert_eq!(name, "Inbox");
+    }
+
+    /// A version-4 database (links only) upgraded to now: every link, price,
+    /// price date, bought state, group, order and picture is kept, as a link.
+    #[test]
+    fn items_migration_keeps_existing_links() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for sql in &MIGRATIONS[..4] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "PRAGMA user_version = 4;
+             INSERT INTO potlis (id, name, position, created_at) VALUES (2, 'Wishlist', 1, 10);
+             INSERT INTO link_groups (id, potli_id, name, position, collapsed, created_at)
+                 VALUES (7, 2, 'Shoes', 0, 1, 11);
+             INSERT INTO links (id, potli_id, url, title, note, price, done, position, created_at, group_id, price_at)
+                 VALUES (1, 1, 'https://a.com', 'A', 'note a', '6400', 0, 0, 100, NULL, 100),
+                        (2, 2, 'https://b.com', 'B', NULL, '549.5', 1, 1, 101, 7, 150),
+                        (3, 2, 'https://c.com', NULL, NULL, NULL, 0, 0, 102, NULL, NULL);
+             INSERT INTO link_images (link_id, mime, bytes, fetched_at)
+                 VALUES (2, 'image/png', x'89504e47', 160);",
+        )
+        .unwrap();
+        let before: Vec<String> = dump(&conn);
+        migrate(&mut conn).unwrap();
+        assert_eq!(dump(&conn), before);
+        let kinds: Vec<String> = conn
+            .prepare("SELECT kind FROM links ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(kinds, ["link", "link", "link"]);
+        let pictures: i64 = conn
+            .query_row("SELECT COUNT(*) FROM link_images", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pictures, 1);
+        let collapsed: bool = conn
+            .query_row("SELECT collapsed FROM link_groups WHERE id = 7", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(collapsed);
+    }
+
+    fn dump(conn: &Connection) -> Vec<String> {
+        conn.prepare(
+            "SELECT id, potli_id, url, title, note, price, done, position, created_at,
+                    group_id, price_at FROM links ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((0..11)
+                .map(|i| format!("{:?}", r.get_ref(i).unwrap()))
+                .collect::<Vec<_>>()
+                .join("|"))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
     }
 
     #[test]

@@ -19,9 +19,14 @@ export interface NewPotli {
   color: string | null;
 }
 
+/** What an item in a potli is; fixed when it is made. */
+export type Kind = "link" | "photo" | "note";
+
 export interface Link {
   id: number;
   potliId: number;
+  kind: Kind;
+  /** Empty for photos and notes. A photo's caption is `title`, a note's text `note`. */
   url: string;
   title: string | null;
   note: string | null;
@@ -39,6 +44,8 @@ export interface Link {
 
 export interface NewLink {
   potliId: number;
+  /** Left out, the item is a link. */
+  kind?: Kind;
   groupId: number | null;
   url: string;
   title: string | null;

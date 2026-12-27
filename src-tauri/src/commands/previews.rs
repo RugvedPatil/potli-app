@@ -1,4 +1,4 @@
-use potli_core::models::Link;
+use potli_core::models::{Kind, Link};
 use potli_core::preview::fetch;
 use potli_core::preview::parse::MAX_IMAGES;
 use potli_core::preview::store::{self, PreviewStats};
@@ -44,7 +44,11 @@ pub async fn fetch_preview(
     id: i64,
     currency: String,
 ) -> Result<Link, Error> {
-    let url = links::get(&*lock(&state)?, id)?.url;
+    let link = links::get(&*lock(&state)?, id)?;
+    if link.kind != Kind::Link {
+        return Err(Error::Invalid("Only links have previews".into()));
+    }
+    let url = link.url;
     let found = tauri::async_runtime::spawn_blocking(move || fetch::fetch(&url, 1))
         .await
         .map_err(|e| Error::Internal(format!("preview task failed: {e}")))??;

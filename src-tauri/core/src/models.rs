@@ -28,6 +28,8 @@ pub struct NewPotli {
 pub struct Link {
     pub id: i64,
     pub potli_id: i64,
+    pub kind: Kind,
+    /// Empty for photos and notes.
     pub url: String,
     pub title: Option<String>,
     pub note: Option<String>,
@@ -46,6 +48,9 @@ pub struct Link {
 #[serde(rename_all = "camelCase")]
 pub struct NewLink {
     pub potli_id: i64,
+    /// Older callers send no kind: they mean a link.
+    #[serde(default)]
+    pub kind: Kind,
     #[serde(default)]
     pub group_id: Option<i64>,
     pub url: String,
@@ -86,4 +91,52 @@ pub struct Group {
 pub struct Section {
     pub group_id: Option<i64>,
     pub link_ids: Vec<i64>,
+}
+
+/// What an item in a potli is. Fixed when it is made; editing keeps it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Link,
+    /// A picture from the phone; `title` is its caption.
+    Photo,
+    /// Plain text; `title` and `note` (the text). Never priced.
+    Note,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Link => "link",
+            Kind::Photo => "photo",
+            Kind::Note => "note",
+        }
+    }
+}
+
+impl rusqlite::types::ToSql for Kind {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(self.as_str().into())
+    }
+}
+
+impl rusqlite::types::FromSql for Kind {
+    fn column_result(v: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        match v.as_str()? {
+            "link" => Ok(Kind::Link),
+            "photo" => Ok(Kind::Photo),
+            "note" => Ok(Kind::Note),
+            _ => Err(rusqlite::types::FromSqlError::InvalidType),
+        }
+    }
+}
+
+/// Sums for a potli, or one group tab of it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Totals {
+    pub total: f64,
+    pub bought: f64,
+    pub left: f64,
 }
