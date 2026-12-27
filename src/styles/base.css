@@ -14,6 +14,31 @@ body {
   line-height: 1.4;
   -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%;
+  /* Act like an app, not a web page: */
+  /* no rubber-band bounce or glow past the ends of the screen, */
+  overscroll-behavior: none;
+  /* no double-tap zoom (taps also fire without the 300 ms wait), */
+  touch-action: manipulation;
+  /* no text selection or long-press callout on labels, buttons and pictures. */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Typing and editing still need selection, the caret and the copy menu. */
+input,
+textarea,
+[contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* No "drag a ghost image" or "save image" on long press. */
+img,
+svg {
+  -webkit-user-drag: none;
+  user-drag: none;
 }
 
 button,
