@@ -48,9 +48,8 @@ pub fn save(conn: &mut Connection, link_id: i64, found: &Found, currency: &str) 
     };
 
     let tx = conn.transaction()?;
-    // Only links have pages to preview; a photo's picture is the user's own.
     let exists: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM links WHERE id = ?1 AND kind = 'link')",
+        "SELECT EXISTS(SELECT 1 FROM links WHERE id = ?1)",
         params![link_id],
         |r| r.get(0),
     )?;
@@ -126,12 +125,11 @@ pub fn image(conn: &Connection, link_id: i64) -> Result<Option<(String, Vec<u8>)
         .optional()?)
 }
 
-/// Link ids with no saved picture, oldest first. Photos and notes have no
-/// page to fetch from.
+/// Link ids with no saved picture, oldest first.
 pub fn missing(conn: &Connection) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare(
         "SELECT l.id FROM links l
-         WHERE l.kind = 'link' AND NOT EXISTS (SELECT 1 FROM link_images i WHERE i.link_id = l.id)
+         WHERE NOT EXISTS (SELECT 1 FROM link_images i WHERE i.link_id = l.id)
          ORDER BY l.created_at, l.id",
     )?;
     let rows = stmt.query_map([], |r| r.get(0))?;
@@ -141,26 +139,21 @@ pub fn missing(conn: &Connection) -> Result<Vec<i64>> {
 pub fn stats(conn: &Connection) -> Result<PreviewStats> {
     let missing: i64 = conn.query_row(
         "SELECT COUNT(*) FROM links l
-         WHERE l.kind = 'link' AND NOT EXISTS (SELECT 1 FROM link_images i WHERE i.link_id = l.id)",
+         WHERE NOT EXISTS (SELECT 1 FROM link_images i WHERE i.link_id = l.id)",
         [],
         |r| r.get(0),
     )?;
     let bytes: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(LENGTH(i.bytes)), 0) FROM link_images i
-         JOIN links l ON l.id = i.link_id WHERE l.kind = 'link'",
+        "SELECT COALESCE(SUM(LENGTH(bytes)), 0) FROM link_images",
         [],
         |r| r.get(0),
     )?;
     Ok(PreviewStats { missing, bytes })
 }
 
-/// Deletes every saved preview picture and gives the space back to the
-/// phone. Photos keep theirs: those cannot be fetched again.
+/// Deletes every saved picture and gives the space back to the phone.
 pub fn clear(conn: &Connection) -> Result<()> {
-    conn.execute(
-        "DELETE FROM link_images WHERE link_id IN (SELECT id FROM links WHERE kind = 'link')",
-        [],
-    )?;
+    conn.execute("DELETE FROM link_images", [])?;
     // VACUUM cannot run inside a transaction; the DELETE above has committed.
     conn.execute_batch("VACUUM")?;
     Ok(())
@@ -179,7 +172,6 @@ mod tests {
         links::add(
             conn,
             &NewLink {
-                kind: crate::models::Kind::Link,
                 potli_id: INBOX_ID,
                 group_id: None,
                 url: "https://a.com".into(),
@@ -189,38 +181,6 @@ mod tests {
             },
         )
         .unwrap()
-    }
-
-    #[test]
-    fn photos_are_not_previews() {
-        let mut conn = open_in_memory().unwrap();
-        let l = link(&conn, None);
-        let mut input = NewLink {
-            kind: crate::models::Kind::Photo,
-            potli_id: INBOX_ID,
-            group_id: None,
-            url: String::new(),
-            title: Some("caption".into()),
-            note: None,
-            price: None,
-        };
-        let photo = links::add(&conn, &input).unwrap();
-        input.kind = crate::models::Kind::Note;
-        links::add(&conn, &input).unwrap();
-        set_image(&conn, photo.id, Some(PNG)).unwrap();
-        set_image(&conn, l.id, Some(PNG)).unwrap();
-
-        // Fetching never writes to a photo, and only links count as missing.
-        assert!(matches!(
-            save(&mut conn, photo.id, &Found::default(), "INR"),
-            Err(Error::NotFound)
-        ));
-        assert_eq!(stats(&conn).unwrap().bytes, PNG.len() as i64);
-        clear(&conn).unwrap();
-        assert_eq!(missing(&conn).unwrap(), vec![l.id]);
-        // "Clear saved pictures" keeps the photo's own picture.
-        assert!(image(&conn, photo.id).unwrap().is_some());
-        assert!(image(&conn, l.id).unwrap().is_none());
     }
 
     #[test]

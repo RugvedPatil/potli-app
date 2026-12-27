@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Row, params};
 
 use crate::db::now;
-use crate::models::{Kind, Link, LinkUpdate, NewLink};
+use crate::models::{Link, LinkUpdate, NewLink};
 use crate::validate::{self, MAX_NOTE, MAX_TITLE};
 
 const MAX_QUERY: usize = 200;
@@ -9,7 +9,7 @@ const SEARCH_LIMIT: i64 = 100;
 use crate::{Error, Result};
 
 const SELECT: &str = "SELECT id, potli_id, url, title, note, price, done, position, created_at,
-        group_id, price_at, EXISTS(SELECT 1 FROM link_images i WHERE i.link_id = links.id), kind
+        group_id, price_at, EXISTS(SELECT 1 FROM link_images i WHERE i.link_id = links.id)
     FROM links";
 
 fn from_row(r: &Row) -> rusqlite::Result<Link> {
@@ -26,7 +26,6 @@ fn from_row(r: &Row) -> rusqlite::Result<Link> {
         group_id: r.get(9)?,
         price_at: r.get(10)?,
         has_image: r.get(11)?,
-        kind: r.get(12)?,
     })
 }
 
@@ -47,62 +46,29 @@ pub fn get(conn: &Connection, id: i64) -> Result<Link> {
     }
 }
 
-/// Checked fields as stored: (url, title, note, price). Each kind keeps only
-/// what it has, so a note can never carry a price into the totals.
-pub(crate) type Fields = (String, Option<String>, Option<String>, Option<String>);
-
-pub(crate) fn fields(
-    kind: Kind,
-    url: &str,
-    title: Option<&str>,
-    note: Option<&str>,
-    price: Option<&str>,
-) -> Result<Fields> {
-    let title = validate::optional("Title", title, MAX_TITLE)?;
-    let note = validate::optional("Note", note, MAX_NOTE)?;
-    match kind {
-        Kind::Link => Ok((validate::url(url)?, title, note, validate::price(price)?)),
-        Kind::Photo => Ok((String::new(), title, note, validate::price(price)?)),
-        Kind::Note => {
-            if title.is_none() && note.is_none() {
-                return Err(Error::Invalid("A note needs a title or some text".into()));
-            }
-            Ok((String::new(), title, note, None))
-        }
-    }
-}
-
 pub fn add(conn: &Connection, input: &NewLink) -> Result<Link> {
-    let (url, title, note, price) = fields(
-        input.kind,
-        &input.url,
-        input.title.as_deref(),
-        input.note.as_deref(),
-        input.price.as_deref(),
-    )?;
+    let url = validate::url(&input.url)?;
+    let title = validate::optional("Title", input.title.as_deref(), MAX_TITLE)?;
+    let note = validate::optional("Note", input.note.as_deref(), MAX_NOTE)?;
+    let price = validate::price(input.price.as_deref())?;
     require_potli(conn, input.potli_id)?;
     require_group(conn, input.group_id, input.potli_id)?;
     let now = now()?;
     let price_at = price.as_ref().map(|_| now);
     conn.execute(
-        "INSERT INTO links (potli_id, url, title, note, price, position, created_at, group_id, price_at, kind)
+        "INSERT INTO links (potli_id, url, title, note, price, position, created_at, group_id, price_at)
          VALUES (?1, ?2, ?3, ?4, ?5,
-                 (SELECT COALESCE(MAX(position), -1) + 1 FROM links WHERE potli_id = ?1), ?6, ?7, ?8, ?9)",
-        params![input.potli_id, url, title, note, price, now, input.group_id, price_at, input.kind],
+                 (SELECT COALESCE(MAX(position), -1) + 1 FROM links WHERE potli_id = ?1), ?6, ?7, ?8)",
+        params![input.potli_id, url, title, note, price, now, input.group_id, price_at],
     )?;
     get(conn, conn.last_insert_rowid())
 }
 
 pub fn update(conn: &Connection, id: i64, input: &LinkUpdate) -> Result<Link> {
-    // The kind is fixed at creation; the stored one decides the rules.
-    let kind = get(conn, id)?.kind;
-    let (url, title, note, price) = fields(
-        kind,
-        &input.url,
-        input.title.as_deref(),
-        input.note.as_deref(),
-        input.price.as_deref(),
-    )?;
+    let url = validate::url(&input.url)?;
+    let title = validate::optional("Title", input.title.as_deref(), MAX_TITLE)?;
+    let note = validate::optional("Note", input.note.as_deref(), MAX_NOTE)?;
+    let price = validate::price(input.price.as_deref())?;
     require_potli(conn, input.potli_id)?;
     require_group(conn, input.group_id, input.potli_id)?;
     // SET expressions read the old row, so `potli_id = ?6` in the CASE compares
@@ -210,7 +176,6 @@ mod tests {
 
     fn new(url: &str) -> NewLink {
         NewLink {
-            kind: crate::models::Kind::Link,
             potli_id: INBOX_ID,
             group_id: None,
             url: url.into(),
@@ -218,43 +183,6 @@ mod tests {
             note: None,
             price: None,
         }
-    }
-
-    #[test]
-    fn each_kind_keeps_only_its_fields() {
-        let conn = open_in_memory().unwrap();
-        let mut photo = new("not a url at all");
-        photo.kind = Kind::Photo;
-        photo.price = Some("250".into());
-        let p = add(&conn, &photo).unwrap();
-        assert_eq!(
-            (p.kind, p.url.as_str(), p.price.as_deref()),
-            (Kind::Photo, "", Some("250"))
-        );
-
-        let mut note = new("");
-        note.kind = Kind::Note;
-        note.title = None;
-        note.note = Some("milk, eggs".into());
-        note.price = Some("10".into());
-        let n = add(&conn, &note).unwrap();
-        assert_eq!((n.url.as_str(), n.price), ("", None));
-
-        note.note = Some("   ".into());
-        assert!(matches!(add(&conn, &note), Err(Error::Invalid(_))));
-
-        // Editing keeps the kind: a photo does not become a link.
-        let update = LinkUpdate {
-            potli_id: INBOX_ID,
-            group_id: None,
-            url: "https://x.com".into(),
-            title: Some("caption".into()),
-            note: None,
-            price: None,
-            done: true,
-        };
-        let edited = super::update(&conn, p.id, &update).unwrap();
-        assert_eq!((edited.kind, edited.url.as_str()), (Kind::Photo, ""));
     }
 
     #[test]

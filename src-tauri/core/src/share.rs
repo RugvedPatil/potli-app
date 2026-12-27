@@ -3,18 +3,14 @@
 
 use rusqlite::Connection;
 
-use crate::models::{Kind, Link};
+use crate::models::Link;
 use crate::text::{TextLink, TextSection, export};
 use crate::{Result, groups, links, potlis};
 
 /// The potli as share text. `currency` is the symbol put before prices.
 pub fn potli_text(conn: &Connection, potli_id: i64, currency: &str) -> Result<String> {
     let potli = potlis::get(conn, potli_id)?;
-    // The share format is a list of links; photos and notes have no URL.
-    let all: Vec<Link> = links::list(conn, potli_id)?
-        .into_iter()
-        .filter(|l| l.kind == Kind::Link)
-        .collect();
+    let all = links::list(conn, potli_id)?;
     let as_text = |l: &Link| TextLink {
         url: l.url.clone(),
         title: l.title.clone(),
@@ -57,7 +53,6 @@ mod tests {
             links::add(
                 conn,
                 &NewLink {
-                    kind: crate::models::Kind::Link,
                     potli_id: INBOX_ID,
                     group_id: None,
                     url: url.into(),
