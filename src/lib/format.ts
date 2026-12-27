@@ -35,3 +35,29 @@ export function savedOn(unixSeconds: number): string {
     year: "numeric",
   });
 }
+
+/** First http(s) link in shared or pasted text, if any. */
+export function firstUrl(text: string): string | null {
+  const m = text.match(/https?:\/\/[^\s<>"']+/i);
+  if (!m) return null;
+  // Sentence punctuation after a link is not part of it.
+  return m[0].replace(/[.,;:!?)\]}]+$/, "");
+}
+
+/** Sum of plain-decimal prices; non-numbers count as zero. */
+export function sumPrices(prices: (string | null)[]): number {
+  return prices.reduce((a, p) => {
+    const n = Number(p ?? 0);
+    return Number.isFinite(n) ? a + n : a;
+  }, 0);
+}
+
+/**
+ * The words shared along with a link, used as a title until the page gives a
+ * better one. Apps share "Product name https://…"; a bare link gives null.
+ */
+export function sharedTitle(text: string, url: string | null): string | null {
+  const rest = (url ? text.replace(url, " ") : text).replace(/\s+/g, " ").trim();
+  if (rest === "" || rest.length > 300 || /https?:\/\//i.test(rest)) return null;
+  return rest;
+}

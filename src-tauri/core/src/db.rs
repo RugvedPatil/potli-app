@@ -10,6 +10,8 @@ use crate::{Error, Result};
 const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/001_init.sql"),
     include_str!("../../migrations/002_link_images.sql"),
+    include_str!("../../migrations/003_groups.sql"),
+    include_str!("../../migrations/004_vault.sql"),
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {

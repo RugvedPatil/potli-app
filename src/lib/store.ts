@@ -6,8 +6,18 @@ import { errorMessage } from "./api";
 
 const [revision, setRevision] = createSignal(0);
 const [error, setError] = createSignal("");
+const [notice, setNotice] = createSignal("");
 
-export { revision, error };
+export { revision, error, notice };
+
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** A short confirmation, such as "Copied". */
+export function showNotice(message: string) {
+  clearTimeout(noticeTimer);
+  setNotice(message);
+  noticeTimer = setTimeout(() => setNotice(""), 2500);
+}
 
 let clearTimer: ReturnType<typeof setTimeout> | undefined;
 

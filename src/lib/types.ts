@@ -30,12 +30,16 @@ export interface Link {
   done: boolean;
   position: number;
   createdAt: number;
+  groupId: number | null;
+  /** Unix seconds when the price was set. */
+  priceAt: number | null;
   /** A preview picture is saved; load it with getLinkImage. */
   hasImage: boolean;
 }
 
 export interface NewLink {
   potliId: number;
+  groupId: number | null;
   url: string;
   title: string | null;
   note: string | null;
@@ -44,6 +48,8 @@ export interface NewLink {
 
 export interface LinkUpdate {
   potliId: number;
+  /** Must belong to potliId. */
+  groupId: number | null;
   url: string;
   title: string | null;
   note: string | null;
@@ -56,4 +62,63 @@ export interface PreviewStats {
   missing: number;
   /** Total bytes of saved pictures. */
   bytes: number;
+}
+
+export interface Group {
+  id: number;
+  potliId: number;
+  name: string;
+  position: number;
+  collapsed: boolean;
+  createdAt: number;
+}
+
+/** One block of a potli in order; groupId null is the part above every group. */
+export interface Section {
+  groupId: number | null;
+  linkIds: number[];
+}
+
+export interface PagePreview {
+  title: string | null;
+  /** Only when the page's currency is the user's. */
+  price: string | null;
+  /** Staged picture ids, best first. */
+  pictures: number[];
+}
+
+export interface RestoreSummary {
+  potlis: number;
+  links: number;
+}
+
+export type PictureSource = "gallery" | "camera" | "clipboard";
+
+/** Facts about one vault photo; the photo itself stays encrypted in Kotlin. */
+export interface VaultItem {
+  id: string;
+  mime: string;
+  bytes: number;
+  width: number;
+  height: number;
+  addedAt: number;
+}
+
+export interface VaultState {
+  setUp: boolean;
+  unlocked: boolean;
+  waitSeconds: number;
+}
+
+export interface UnlockResult {
+  ok: boolean;
+  waitSeconds: number;
+  triesLeft: number;
+}
+
+export interface VaultImport {
+  added: number;
+  failed: number;
+  deleted: number;
+  kept: number;
 }

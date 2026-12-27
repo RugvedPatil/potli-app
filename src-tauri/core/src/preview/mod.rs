@@ -3,6 +3,7 @@
 //! `parse` reads HTML, `net` judges addresses, `image` checks pictures,
 //! `store` saves results. The network fetch itself lives in `fetch`.
 
+pub mod fetch;
 pub mod image;
 pub mod net;
 pub mod parse;

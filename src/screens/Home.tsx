@@ -3,7 +3,6 @@ import { INBOX_ID, createPotli, listPotlis } from "../lib/api";
 import { go } from "../lib/nav";
 import { revision, run } from "../lib/store";
 import Icon from "../components/Icon";
-import LinkSheet from "../components/LinkSheet";
 import Logo from "../components/Logo";
 import Totals from "../components/Totals";
 
@@ -11,7 +10,6 @@ export default function Home() {
   const [potlis] = createResource(revision, listPotlis);
   const [adding, setAdding] = createSignal(false);
   const [name, setName] = createSignal("");
-  const [pasting, setPasting] = createSignal(false);
 
   // Guarded read: an errored resource throws when called.
   const list = () => (potlis.error ? [] : (potlis() ?? []));
@@ -72,9 +70,20 @@ export default function Home() {
         <Show
           when={adding()}
           fallback={
-            <button type="button" class="new-potli" onClick={() => setAdding(true)}>
-              New potli
-            </button>
+            <div class="list-foot">
+              <button type="button" class="new-potli" onClick={() => setAdding(true)}>
+                New potli
+              </button>
+              <Show when={list().length > 2}>
+                <button
+                  type="button"
+                  class="new-potli"
+                  onClick={() => go({ name: "rearrange-potlis" })}
+                >
+                  Rearrange
+                </button>
+              </Show>
+            </div>
           }
         >
           <form class="new-potli-form" onSubmit={create}>
@@ -98,14 +107,14 @@ export default function Home() {
         <button type="button" class="action secondary" onClick={() => go({ name: "search" })}>
           <Icon name="search" /> Search
         </button>
-        <button type="button" class="action primary" onClick={() => setPasting(true)}>
+        <button
+          type="button"
+          class="action primary"
+          onClick={() => go({ name: "new-link", potliId: INBOX_ID })}
+        >
           <Icon name="plus" /> Paste link
         </button>
       </nav>
-
-      <Show when={pasting()}>
-        <LinkSheet link={null} potliId={INBOX_ID} onClose={() => setPasting(false)} />
-      </Show>
     </>
   );
 }

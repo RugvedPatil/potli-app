@@ -1,6 +1,6 @@
 # Potli
 
-Private, offline link stash for Android. Save links, group them into potlis, share a potli as plain text.
+Private, offline-first link stash for Android. Save links, group them into potlis, share a potli as plain text.
 
 No account. No cloud. No tracking.
 
@@ -20,6 +20,7 @@ No account. No cloud. No tracking.
 - **Import:** paste any text containing links, preview, pick a potli, save
 - **Duplicate check:** warns if a link is already saved
 - **Backup:** export and restore the full database as a file
+- **Link previews (opt-in):** fetch a link's title and picture once, when it is saved, and keep them on the phone
 - **Light and dark mode**
 
 ### Later
@@ -33,7 +34,7 @@ No account. No cloud. No tracking.
 ### Not planned
 
 - Accounts, cloud sync, ads, analytics
-- Automatic link previews (they need internet access)
+- Previews through a third-party preview service
 
 ## Stack
 
@@ -45,6 +46,7 @@ No account. No cloud. No tracking.
 | Database | SQLite via `rusqlite` (bundled) | One local file, all queries stay in Rust |
 | Open links | `tauri-plugin-opener` | Hands URLs to Android |
 | Clipboard | `tauri-plugin-clipboard-manager` | Copy and paste lists |
+| Previews | `ureq` + rustls (`aws-lc-rs`, bundled `webpki-roots`) | Small blocking HTTPS client; custom DNS resolver blocks local addresses |
 | Share in/out | Local Kotlin plugin | Handles Android share intents |
 
 ## Directory structure
@@ -133,6 +135,14 @@ CREATE TABLE links (
 
 CREATE INDEX idx_links_potli ON links(potli_id, position);
 CREATE INDEX idx_links_url ON links(url);
+
+-- Migration 002: preview pictures, removed with their link.
+CREATE TABLE link_images (
+  link_id     INTEGER PRIMARY KEY REFERENCES links(id) ON DELETE CASCADE,
+  mime        TEXT NOT NULL,
+  bytes       BLOB NOT NULL,
+  fetched_at  INTEGER NOT NULL
+);
 ```
 
 SQLite needs `PRAGMA foreign_keys = ON` on each connection for the cascade to work.
@@ -164,9 +174,28 @@ https://example.com/watch/456
 ## Privacy
 
 - All data stays in the app's private storage.
-- Potli makes no network requests. Opened links load in the browser or another app.
-- Goal: ship the release build without Android's `INTERNET` permission. To be tested, since Tauri includes it by default.
+- Opened links load in the browser or another app, not inside Potli.
+- Potli's only network request is the link preview fetch. It runs only when you ask: automatically on save once you turn it on in Settings → Link previews (off by default), or when you tap Refetch or Fetch missing previews.
 - Exported text and backup files are not encrypted.
+
+### Link previews
+
+Saving a link with previews on, or tapping Refetch or Fetch missing previews, makes Potli:
+
+1. Request the link's page, reading at most the first 512 KB.
+2. Read its title (`og:title`, `twitter:title`, then `<title>`) and picture address (`og:image`, `twitter:image`, then `link rel=image_src`).
+3. Request that picture, up to 1 MB, kept only if its bytes are JPEG, PNG, GIF or WebP.
+4. Fill the title only if you left it empty, and store the picture in the local database.
+
+Limits, all enforced in Rust:
+
+- Only the link's own site and the picture address it gives are contacted. No preview service.
+- `http` and `https` only.
+- Every DNS answer is filtered to public internet addresses, including after redirects, so a link cannot reach your home network or the phone itself.
+- No cookies, no proxy, a generic user agent, 10 second timeout, at most 5 redirects.
+- If the fetch fails, the link is still saved.
+
+The website you fetch from can see your IP address and that something requested the page. Pictures stay on the phone and work offline. Settings → Link previews → Clear saved pictures removes them all.
 
 ## Setup
 
@@ -191,7 +220,7 @@ npm run tauri android build -- --apk
 - [ ] **M1 Core:** database, potlis, links, open in browser
 - [ ] **M2 Transfer:** text export, import parser, preview
 - [ ] **M3 Android:** share in, share out
-- [ ] **M4 Finish:** search, backup, themes, `INTERNET` permission test
+- [ ] **M4 Finish:** search, backup, themes, link previews
 - [ ] **M5 Release:** signed APK
 
 ## License

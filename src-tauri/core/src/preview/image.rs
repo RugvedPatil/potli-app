@@ -13,6 +13,9 @@ pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
         Some("image/gif")
     } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         Some("image/webp")
+    } else if bytes.starts_with(&[0, 0, 1, 0]) {
+        // favicon.ico; the WebView draws it like any other picture.
+        Some("image/x-icon")
     } else {
         None
     }
@@ -28,6 +31,7 @@ mod tests {
         assert_eq!(sniff(b"\x89PNG\r\n\x1a\n...."), Some("image/png"));
         assert_eq!(sniff(b"GIF89a..."), Some("image/gif"));
         assert_eq!(sniff(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(sniff(&[0, 0, 1, 0, 1, 0]), Some("image/x-icon"));
     }
 
     #[test]

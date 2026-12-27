@@ -1,11 +1,11 @@
 import { For, Show, createMemo, createResource, createSignal, onCleanup } from "solid-js";
-import { INBOX_ID, listPotlis, searchLinks } from "../lib/api";
+import { listPotlis, searchLinks } from "../lib/api";
 import { back } from "../lib/nav";
 import { revision } from "../lib/store";
 import type { Link } from "../lib/types";
 import Icon from "../components/Icon";
 import LinkRow from "../components/LinkRow";
-import LinkSheet from "../components/LinkSheet";
+import LinkFlow from "../components/LinkFlow";
 
 export default function Search() {
   const [text, setText] = createSignal("");
@@ -69,7 +69,7 @@ export default function Search() {
       </main>
 
       <Show when={selected()}>
-        {(l) => <LinkSheet link={l()} potliId={INBOX_ID} onClose={() => setSelected(null)} />}
+        {(l) => <LinkFlow link={l()} onClose={() => setSelected(null)} />}
       </Show>
     </>
   );

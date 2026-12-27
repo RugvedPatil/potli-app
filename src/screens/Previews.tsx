@@ -1,7 +1,7 @@
 import { Show, createResource, createSignal, onCleanup } from "solid-js";
 import { clearLinkImages, errorMessage, fetchPreview, missingPreviews, previewStats } from "../lib/api";
 import { back } from "../lib/nav";
-import { prefs, setPref } from "../lib/prefs";
+import { currency, prefs, setPref } from "../lib/prefs";
 import { revision, run, showError } from "../lib/store";
 import { forgetThumbs } from "../lib/thumbs";
 import DeleteButton from "../components/DeleteButton";
@@ -14,7 +14,7 @@ function size(bytes: number): string {
 }
 
 export default function Previews() {
-  const [stats] = createResource(revision, previewStats);
+  const [stats, { refetch: refetchStats }] = createResource(revision, previewStats);
   const [progress, setProgress] = createSignal<{ done: number; total: number } | null>(null);
   // Leaving the page stops a bulk fetch after the current link.
   let stopped = false;
@@ -34,15 +34,17 @@ export default function Previews() {
     for (const [i, id] of ids.entries()) {
       if (stopped) break;
       try {
-        await fetchPreview(id);
+        await fetchPreview(id, currency().code);
         forgetThumbs(id);
       } catch {
         failed += 1;
       }
       setProgress({ done: i + 1, total: ids.length });
+      // Counts move as each picture lands, not only at the end.
+      void refetchStats();
     }
     setProgress(null);
-    // Refresh counts once at the end rather than after every link.
+    // One revision bump at the end refreshes lists elsewhere in the app.
     await run(previewStats);
     if (failed > 0 && !stopped) showError(`${failed} of ${ids.length} previews could not be fetched`);
   };
@@ -68,7 +70,7 @@ export default function Previews() {
         <li class="setting">
           <div>
             <span class="setting-title">Fetch previews</span>
-            <span class="setting-sub">Gets the title and picture when you save a link</span>
+            <span class="setting-sub">Gets the title, price and picture</span>
           </div>
           <Toggle
             label="Fetch previews"
@@ -94,7 +96,7 @@ export default function Previews() {
                       : `${s()?.missing ?? 0} links have no picture`
                   }
                 >
-                  {(p) => `Fetching ${p().done} of ${p().total}…`}
+                  {(p) => `Fetching ${p().done} of ${p().total}… ${s()?.missing ?? 0} still without a picture`}
                 </Show>
               </span>
             </div>
@@ -123,8 +125,9 @@ export default function Previews() {
       </ul>
 
       <p class="footnote">
-        Potli contacts the website once, when you save a link. That website can see your IP
-        address. Pictures stay on this phone and work offline.
+        Potli contacts the website once, when you add a link. That website can see your IP
+        address. Prices are taken only when the page uses your currency. Pictures stay on this
+        phone and work offline.
       </p>
     </main>
   );

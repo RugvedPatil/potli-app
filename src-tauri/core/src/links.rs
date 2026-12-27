@@ -9,7 +9,7 @@ const SEARCH_LIMIT: i64 = 100;
 use crate::{Error, Result};
 
 const SELECT: &str = "SELECT id, potli_id, url, title, note, price, done, position, created_at,
-        EXISTS(SELECT 1 FROM link_images i WHERE i.link_id = links.id)
+        group_id, price_at, EXISTS(SELECT 1 FROM link_images i WHERE i.link_id = links.id)
     FROM links";
 
 fn from_row(r: &Row) -> rusqlite::Result<Link> {
@@ -23,7 +23,9 @@ fn from_row(r: &Row) -> rusqlite::Result<Link> {
         done: r.get(6)?,
         position: r.get(7)?,
         created_at: r.get(8)?,
-        has_image: r.get(9)?,
+        group_id: r.get(9)?,
+        price_at: r.get(10)?,
+        has_image: r.get(11)?,
     })
 }
 
@@ -50,11 +52,14 @@ pub fn add(conn: &Connection, input: &NewLink) -> Result<Link> {
     let note = validate::optional("Note", input.note.as_deref(), MAX_NOTE)?;
     let price = validate::price(input.price.as_deref())?;
     require_potli(conn, input.potli_id)?;
+    require_group(conn, input.group_id, input.potli_id)?;
+    let now = now()?;
+    let price_at = price.as_ref().map(|_| now);
     conn.execute(
-        "INSERT INTO links (potli_id, url, title, note, price, position, created_at)
+        "INSERT INTO links (potli_id, url, title, note, price, position, created_at, group_id, price_at)
          VALUES (?1, ?2, ?3, ?4, ?5,
-                 (SELECT COALESCE(MAX(position), -1) + 1 FROM links WHERE potli_id = ?1), ?6)",
-        params![input.potli_id, url, title, note, price, now()?],
+                 (SELECT COALESCE(MAX(position), -1) + 1 FROM links WHERE potli_id = ?1), ?6, ?7, ?8)",
+        params![input.potli_id, url, title, note, price, now, input.group_id, price_at],
     )?;
     get(conn, conn.last_insert_rowid())
 }
@@ -65,15 +70,31 @@ pub fn update(conn: &Connection, id: i64, input: &LinkUpdate) -> Result<Link> {
     let note = validate::optional("Note", input.note.as_deref(), MAX_NOTE)?;
     let price = validate::price(input.price.as_deref())?;
     require_potli(conn, input.potli_id)?;
+    require_group(conn, input.group_id, input.potli_id)?;
     // SET expressions read the old row, so `potli_id = ?6` in the CASE compares
     // against where the link was: a moved link goes to the end of its new potli.
+    // `price IS ?4` also matches two NULLs, so an unchanged price keeps its date.
     let n = conn.execute(
-        "UPDATE links SET url = ?1, title = ?2, note = ?3, price = ?4, done = ?5,
+        "UPDATE links SET url = ?1, title = ?2, note = ?3, done = ?5,
+            price_at = CASE WHEN price IS ?4 THEN price_at
+                WHEN ?4 IS NULL THEN NULL ELSE ?8 END,
+            price = ?4,
             position = CASE WHEN potli_id = ?6 THEN position
                 ELSE (SELECT COALESCE(MAX(position), -1) + 1 FROM links WHERE potli_id = ?6) END,
-            potli_id = ?6
+            potli_id = ?6,
+            group_id = ?9
          WHERE id = ?7",
-        params![url, title, note, price, input.done, input.potli_id, id],
+        params![
+            url,
+            title,
+            note,
+            price,
+            input.done,
+            input.potli_id,
+            id,
+            now()?,
+            input.group_id
+        ],
     )?;
     if n == 0 {
         return Err(Error::NotFound);
@@ -107,8 +128,19 @@ pub fn search(conn: &Connection, query: &str) -> Result<Vec<Link>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// A link's group must sit in the same potli as the link.
+pub(crate) fn require_group(conn: &Connection, group_id: Option<i64>, potli_id: i64) -> Result<()> {
+    let Some(gid) = group_id else { return Ok(()) };
+    let ok: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM link_groups WHERE id = ?1 AND potli_id = ?2)",
+        params![gid, potli_id],
+        |r| r.get(0),
+    )?;
+    if ok { Ok(()) } else { Err(Error::NotFound) }
+}
+
 /// Checked up front so the user gets "not found" rather than a raw FK error.
-fn require_potli(conn: &Connection, potli_id: i64) -> Result<()> {
+pub(crate) fn require_potli(conn: &Connection, potli_id: i64) -> Result<()> {
     let exists: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM potlis WHERE id = ?1)",
         params![potli_id],
@@ -145,6 +177,7 @@ mod tests {
     fn new(url: &str) -> NewLink {
         NewLink {
             potli_id: INBOX_ID,
+            group_id: None,
             url: url.into(),
             title: Some(" Stay ".into()),
             note: None,
@@ -205,6 +238,7 @@ mod tests {
         let a = add(&conn, &new("https://a.com")).unwrap();
         let edit = LinkUpdate {
             potli_id: goa.id,
+            group_id: None,
             url: "https://b.com".into(),
             title: Some("B".into()),
             note: Some("check rates".into()),
@@ -215,6 +249,7 @@ mod tests {
         assert_eq!(b.potli_id, goa.id);
         assert_eq!(b.url, "https://b.com");
         assert_eq!(b.price.as_deref(), Some("1799"));
+        assert!(b.price_at.is_some());
         assert!(b.done);
         assert_eq!(b.position, 0);
         assert!(list(&conn, INBOX_ID).unwrap().is_empty());
@@ -226,6 +261,7 @@ mod tests {
         let a = add(&conn, &new("https://a.com")).unwrap();
         let mut edit = LinkUpdate {
             potli_id: INBOX_ID,
+            group_id: None,
             url: "javascript:x".into(),
             title: None,
             note: None,

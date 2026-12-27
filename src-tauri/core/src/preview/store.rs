@@ -19,17 +19,21 @@ pub struct PreviewStats {
     pub bytes: i64,
 }
 
-/// What a fetch found. Either part may be missing.
+/// What a fetch found. Any part may be missing.
 #[derive(Debug, Default)]
 pub struct Found {
     pub title: Option<String>,
-    pub image: Option<Vec<u8>>,
+    pub price: Option<String>,
+    pub currency: Option<String>,
+    /// Checked pictures, best first.
+    pub images: Vec<Vec<u8>>,
 }
 
-/// Stores a fetch result in one transaction. The title only fills an empty
-/// one: a title the user typed always wins. Images are re-checked here so
-/// nothing unverified reaches the database whatever the caller did.
-pub fn save(conn: &mut Connection, link_id: i64, found: &Found) -> Result<Link> {
+/// Stores a fetch result in one transaction. Title and price only fill empty
+/// fields: what the user typed always wins. The price is used only when the
+/// page's currency is the user's. Images are re-checked here so nothing
+/// unverified reaches the database whatever the caller did.
+pub fn save(conn: &mut Connection, link_id: i64, found: &Found, currency: &str) -> Result<Link> {
     let title = match found.title.as_deref() {
         Some(t) => {
             let capped: String = t.chars().take(MAX_TITLE).collect();
@@ -37,8 +41,9 @@ pub fn save(conn: &mut Connection, link_id: i64, found: &Found) -> Result<Link> 
         }
         None => None,
     };
-    let image = match found.image.as_deref() {
-        Some(bytes) if bytes.len() <= MAX_IMAGE_BYTES => sniff(bytes).map(|mime| (mime, bytes)),
+    let image = found.images.first().and_then(|b| checked(b));
+    let price = match (&found.price, &found.currency) {
+        (Some(p), Some(c)) if c.eq_ignore_ascii_case(currency) => validate::price(Some(p))?,
         _ => None,
     };
 
@@ -58,16 +63,56 @@ pub fn save(conn: &mut Connection, link_id: i64, found: &Found) -> Result<Link> 
             params![t, link_id],
         )?;
     }
-    if let Some((mime, bytes)) = image {
+    if let Some(p) = price {
         tx.execute(
-            "INSERT INTO link_images (link_id, mime, bytes, fetched_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(link_id) DO UPDATE SET
-                mime = excluded.mime, bytes = excluded.bytes, fetched_at = excluded.fetched_at",
-            params![link_id, mime, bytes, now()?],
+            "UPDATE links SET price = ?1, price_at = ?2
+             WHERE id = ?3 AND (price IS NULL OR price = '')",
+            params![p, now()?, link_id],
         )?;
+    }
+    if let Some((mime, bytes)) = image {
+        put_image(&tx, link_id, mime, bytes)?;
     }
     tx.commit()?;
     links::get(conn, link_id)
+}
+
+/// Replaces a link's picture with one the user chose, or removes it with None.
+pub fn set_image(conn: &Connection, link_id: i64, bytes: Option<&[u8]>) -> Result<Link> {
+    links::get(conn, link_id)?;
+    match bytes {
+        Some(b) => {
+            let (mime, bytes) = checked(b).ok_or_else(|| {
+                Error::Invalid("That picture is not a JPEG, PNG, GIF or WebP under 1 MB".into())
+            })?;
+            put_image(conn, link_id, mime, bytes)?;
+        }
+        None => {
+            conn.execute(
+                "DELETE FROM link_images WHERE link_id = ?1",
+                params![link_id],
+            )?;
+        }
+    }
+    links::get(conn, link_id)
+}
+
+/// The picture with its sniffed type, if it is one we accept.
+pub fn checked(bytes: &[u8]) -> Option<(&'static str, &[u8])> {
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    sniff(bytes).map(|mime| (mime, bytes))
+}
+
+fn put_image(conn: &Connection, link_id: i64, mime: &str, bytes: &[u8]) -> Result<()> {
+    conn.execute(
+        "INSERT INTO link_images (link_id, mime, bytes, fetched_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(link_id) DO UPDATE SET
+            mime = excluded.mime, bytes = excluded.bytes, fetched_at = excluded.fetched_at",
+        params![link_id, mime, bytes, now()?],
+    )?;
+    Ok(())
 }
 
 pub fn image(conn: &Connection, link_id: i64) -> Result<Option<(String, Vec<u8>)>> {
@@ -128,6 +173,7 @@ mod tests {
             conn,
             &NewLink {
                 potli_id: INBOX_ID,
+                group_id: None,
                 url: "https://a.com".into(),
                 title: title.map(Into::into),
                 note: None,
@@ -143,9 +189,10 @@ mod tests {
         let l = link(&conn, None);
         let found = Found {
             title: Some("Fetched".into()),
-            image: Some(PNG.to_vec()),
+            images: vec![PNG.to_vec()],
+            ..Default::default()
         };
-        let saved = save(&mut conn, l.id, &found).unwrap();
+        let saved = save(&mut conn, l.id, &found, "INR").unwrap();
         assert_eq!(saved.title.as_deref(), Some("Fetched"));
         assert!(saved.has_image);
         let (mime, bytes) = image(&conn, l.id).unwrap().unwrap();
@@ -159,10 +206,13 @@ mod tests {
         let l = link(&conn, Some("Mine"));
         let found = Found {
             title: Some("Theirs".into()),
-            image: None,
+            ..Default::default()
         };
         assert_eq!(
-            save(&mut conn, l.id, &found).unwrap().title.as_deref(),
+            save(&mut conn, l.id, &found, "INR")
+                .unwrap()
+                .title
+                .as_deref(),
             Some("Mine")
         );
     }
@@ -173,9 +223,10 @@ mod tests {
         let l = link(&conn, None);
         let svg = Found {
             title: None,
-            image: Some(b"<svg onload=x>".to_vec()),
+            images: vec![b"<svg onload=x>".to_vec()],
+            ..Default::default()
         };
-        save(&mut conn, l.id, &svg).unwrap();
+        save(&mut conn, l.id, &svg, "INR").unwrap();
         let mut big = PNG.to_vec();
         big.resize(MAX_IMAGE_BYTES + 1, 0);
         save(
@@ -183,8 +234,10 @@ mod tests {
             l.id,
             &Found {
                 title: None,
-                image: Some(big),
+                images: vec![big],
+                ..Default::default()
             },
+            "INR",
         )
         .unwrap();
         assert_eq!(image(&conn, l.id).unwrap(), None);
@@ -197,10 +250,11 @@ mod tests {
         links::delete(&conn, l.id).unwrap();
         let found = Found {
             title: Some("x".into()),
-            image: Some(PNG.to_vec()),
+            images: vec![PNG.to_vec()],
+            ..Default::default()
         };
         assert!(matches!(
-            save(&mut conn, l.id, &found),
+            save(&mut conn, l.id, &found, "INR"),
             Err(Error::NotFound)
         ));
     }
@@ -215,8 +269,10 @@ mod tests {
             a.id,
             &Found {
                 title: None,
-                image: Some(PNG.to_vec()),
+                images: vec![PNG.to_vec()],
+                ..Default::default()
             },
+            "INR",
         )
         .unwrap();
         assert_eq!(missing(&conn).unwrap(), vec![b.id]);
@@ -239,6 +295,51 @@ mod tests {
     }
 
     #[test]
+    fn price_fills_only_empty_and_matching_currency() {
+        let mut conn = open_in_memory().unwrap();
+        let l = link(&conn, None);
+        let usd = Found {
+            price: Some("49".into()),
+            currency: Some("USD".into()),
+            ..Default::default()
+        };
+        assert_eq!(save(&mut conn, l.id, &usd, "INR").unwrap().price, None);
+        let inr = Found {
+            price: Some("749".into()),
+            currency: Some("inr".into()),
+            ..Default::default()
+        };
+        let saved = save(&mut conn, l.id, &inr, "INR").unwrap();
+        assert_eq!(saved.price.as_deref(), Some("749"));
+        assert!(saved.price_at.is_some());
+        let again = Found {
+            price: Some("999".into()),
+            currency: Some("INR".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            save(&mut conn, l.id, &again, "INR")
+                .unwrap()
+                .price
+                .as_deref(),
+            Some("749")
+        );
+    }
+
+    #[test]
+    fn set_image_checks_and_removes() {
+        let conn = open_in_memory().unwrap();
+        let l = link(&conn, None);
+        assert!(matches!(
+            set_image(&conn, l.id, Some(b"not a picture")),
+            Err(Error::Invalid(_))
+        ));
+        assert!(set_image(&conn, l.id, Some(PNG)).unwrap().has_image);
+        assert!(!set_image(&conn, l.id, None).unwrap().has_image);
+        assert!(matches!(set_image(&conn, 999, None), Err(Error::NotFound)));
+    }
+
+    #[test]
     fn image_goes_with_its_link() {
         let mut conn = open_in_memory().unwrap();
         let a = link(&conn, None);
@@ -247,8 +348,10 @@ mod tests {
             a.id,
             &Found {
                 title: None,
-                image: Some(PNG.to_vec()),
+                images: vec![PNG.to_vec()],
+                ..Default::default()
             },
+            "INR",
         )
         .unwrap();
         links::delete(&conn, a.id).unwrap();

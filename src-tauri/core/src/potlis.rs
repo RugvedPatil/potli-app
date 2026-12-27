@@ -79,11 +79,44 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Saves the Home order. Inbox always stays first, so it is not in `ids`;
+/// every other potli must be named exactly once.
+pub fn reorder(conn: &mut Connection, ids: &[i64]) -> Result<()> {
+    let tx = conn.transaction()?;
+    let total: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM potlis WHERE id != ?1",
+        params![INBOX_ID],
+        |r| r.get(0),
+    )?;
+    let unique: std::collections::HashSet<_> = ids.iter().collect();
+    if unique.len() != ids.len() || ids.len() as i64 != total || unique.contains(&INBOX_ID) {
+        return Err(Error::Invalid(
+            "The list changed while rearranging. Try again.".into(),
+        ));
+    }
+    tx.execute(
+        "UPDATE potlis SET position = 0 WHERE id = ?1",
+        params![INBOX_ID],
+    )?;
+    for (i, id) in ids.iter().enumerate() {
+        let n = tx.execute(
+            "UPDATE potlis SET position = ?1 WHERE id = ?2",
+            params![i as i64 + 1, id],
+        )?;
+        if n == 0 {
+            return Err(Error::NotFound);
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Wipes every link and potli, and resets Inbox to its first-run state.
 /// One transaction, so a failure leaves the data as it was.
 pub fn delete_all(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM links", [])?;
+    tx.execute("DELETE FROM link_groups", [])?;
     tx.execute("DELETE FROM potlis WHERE id != ?1", params![INBOX_ID])?;
     tx.execute(
         "UPDATE potlis SET name = 'Inbox', emoji = '📥', color = NULL, position = 0 WHERE id = ?1",
@@ -142,6 +175,7 @@ mod tests {
             &conn,
             &NewLink {
                 potli_id: p.id,
+                group_id: None,
                 url: "https://a.com".into(),
                 title: None,
                 note: None,
@@ -162,6 +196,7 @@ mod tests {
         let conn = open_in_memory().unwrap();
         let mk = |url: &str, price: Option<&str>| NewLink {
             potli_id: INBOX_ID,
+            group_id: None,
             url: url.into(),
             title: None,
             note: None,
@@ -178,6 +213,19 @@ mod tests {
     }
 
     #[test]
+    fn reorder_keeps_inbox_first_and_checks_ids() {
+        let mut conn = open_in_memory().unwrap();
+        let a = create(&conn, &new("A")).unwrap();
+        let b = create(&conn, &new("B")).unwrap();
+        reorder(&mut conn, &[b.id, a.id]).unwrap();
+        let ids: Vec<i64> = list(&conn).unwrap().iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![INBOX_ID, b.id, a.id]);
+        for bad in [vec![a.id], vec![a.id, a.id], vec![INBOX_ID, a.id, b.id]] {
+            assert!(matches!(reorder(&mut conn, &bad), Err(Error::Invalid(_))));
+        }
+    }
+
+    #[test]
     fn delete_all_keeps_a_fresh_inbox() {
         let mut conn = open_in_memory().unwrap();
         let p = create(&conn, &new("Temp")).unwrap();
@@ -186,6 +234,7 @@ mod tests {
             &conn,
             &NewLink {
                 potli_id: p.id,
+                group_id: None,
                 url: "https://a.com".into(),
                 title: None,
                 note: None,

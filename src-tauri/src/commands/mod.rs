@@ -1,9 +1,12 @@
 //! Thin wrappers: lock the connection, call potli-core, return its result.
 //! No logic lives here so the core stays testable without Tauri.
 
+pub mod device;
+pub mod groups;
 pub mod links;
 pub mod potlis;
 pub mod previews;
+pub mod vault;
 
 use std::sync::MutexGuard;
 

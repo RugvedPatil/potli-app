@@ -6,6 +6,8 @@ pub enum Error {
     /// Input the user can fix; the message is shown as is.
     Invalid(String),
     NotFound,
+    /// The preview fetch failed; the link itself is unaffected.
+    Network(String),
     Internal(String),
 }
 
@@ -17,6 +19,7 @@ impl fmt::Display for Error {
             Error::Db(e) => write!(f, "database error: {e}"),
             Error::Invalid(msg) => write!(f, "{msg}"),
             Error::NotFound => write!(f, "not found"),
+            Error::Network(msg) => write!(f, "could not fetch preview: {msg}"),
             Error::Internal(msg) => write!(f, "internal error: {msg}"),
         }
     }

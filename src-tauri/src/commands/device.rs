@@ -1,0 +1,97 @@
+//! Android features: share in and out, clipboard, pictures, backup files.
+
+use potli_core::backup::{self, MAX_BACKUP_BYTES, RestoreSummary};
+use potli_core::preview::image::MAX_IMAGE_BYTES;
+use potli_core::{Error, share};
+use serde_json::json;
+use tauri::{AppHandle, State};
+
+use super::lock;
+use crate::AppState;
+use crate::native::{self, PathReply, SavedReply, TextReply};
+use crate::staged::Staged;
+
+/// Text shared into Potli from another app, handed out once.
+#[tauri::command]
+pub async fn take_shared_text(app: AppHandle) -> Result<Option<String>, Error> {
+    let r: TextReply = native::call(&app, "takeShared", json!({})).await?;
+    Ok(r.text)
+}
+
+#[tauri::command]
+pub async fn read_clipboard(app: AppHandle) -> Result<Option<String>, Error> {
+    let r: TextReply = native::call(&app, "readClipboard", json!({})).await?;
+    Ok(r.text)
+}
+
+#[tauri::command]
+pub async fn copy_text(app: AppHandle, text: String) -> Result<(), Error> {
+    native::call::<serde_json::Value>(&app, "writeClipboard", json!({ "text": text })).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn share_text(app: AppHandle, text: String) -> Result<(), Error> {
+    native::call::<serde_json::Value>(&app, "shareText", json!({ "text": text })).await?;
+    Ok(())
+}
+
+/// The potli in the share format. `currency` is the symbol, e.g. "₹".
+#[tauri::command]
+pub fn potli_text(
+    state: State<'_, AppState>,
+    potli_id: i64,
+    currency: String,
+) -> Result<String, Error> {
+    share::potli_text(&*lock(&state)?, potli_id, &currency)
+}
+
+/// `source`: gallery, camera or clipboard. Returns a staged picture id, or
+/// null if the user backed out.
+#[tauri::command]
+pub async fn pick_picture(
+    app: AppHandle,
+    staged: State<'_, Staged>,
+    source: String,
+) -> Result<Option<u32>, Error> {
+    if !matches!(source.as_str(), "gallery" | "camera" | "clipboard") {
+        return Err(Error::Invalid("Unknown picture source".into()));
+    }
+    let r: PathReply = native::call(&app, "pickImage", json!({ "source": source })).await?;
+    let Some(path) = r.path else { return Ok(None) };
+    let bytes = native::take_file(&path, MAX_IMAGE_BYTES)?;
+    staged.put(bytes).map(Some)
+}
+
+/// Asks where to save, then writes the backup there. False if cancelled.
+/// `name` is only the suggested file name; the user can change it.
+#[tauri::command]
+pub async fn export_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<bool, Error> {
+    let text = backup::export(&*lock(&state)?)?;
+    let name: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(64)
+        .collect();
+    let r: SavedReply =
+        native::call(&app, "saveDocument", json!({ "name": name, "text": text })).await?;
+    Ok(r.saved)
+}
+
+/// Asks for a backup file and replaces everything with it. Null if cancelled.
+#[tauri::command]
+pub async fn restore_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<RestoreSummary>, Error> {
+    let r: PathReply = native::call(&app, "openDocument", json!({})).await?;
+    let Some(path) = r.path else { return Ok(None) };
+    let bytes = native::take_file(&path, MAX_BACKUP_BYTES)?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Error::Invalid("That is not a Potli backup".into()))?;
+    backup::restore(&mut *lock(&state)?, &text).map(Some)
+}

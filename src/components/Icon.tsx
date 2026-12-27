@@ -1,6 +1,6 @@
 import type { JSX } from "solid-js";
 
-// Inline strokes instead of an icon package: ten icons do not need a dependency.
+// Inline strokes instead of an icon package: a few dozen icons do not need a dependency.
 const paths = {
   back: () => <path d="M20 12H4m7-7-7 7 7 7" />,
   sliders: () => (
@@ -17,6 +17,14 @@ const paths = {
     </>
   ),
   plus: () => <path d="M12 5v14M5 12h14" />,
+  lock: () => (
+    <>
+      <rect x="5" y="11" width="14" height="9" rx="1.5" />
+      <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+    </>
+  ),
+  backspace: () => <path d="M9 6h11v12H9l-6-6 6-6Zm3 3 5 6m0-6-5 6" />,
+  download: () => <path d="M12 4v11m-5-5 5 5 5-5M5 20h14" />,
   more: () => (
     <g fill="currentColor" stroke="none">
       <circle cx="12" cy="5" r="1.6" />
@@ -29,6 +37,36 @@ const paths = {
   chevron: () => <path d="m9 6 6 6-6 6" />,
   close: () => <path d="M6 6l12 12M18 6 6 18" />,
   refresh: () => <path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5" />,
+  down: () => <path d="m6 9 6 6 6-6" />,
+  paste: () => (
+    <>
+      <rect x="5" y="4" width="14" height="17" rx="1.5" />
+      <path d="M9 4V3h6v1M9 10h6M9 14h6M9 18h3" />
+    </>
+  ),
+  image: () => (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="1.5" />
+      <path d="m3 16 5-5 5 5 3-3 5 5" />
+    </>
+  ),
+  camera: () => (
+    <>
+      <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
+      <circle cx="12" cy="13" r="3.5" />
+    </>
+  ),
+  copy: () => (
+    <>
+      <rect x="8" y="8" width="12" height="12" rx="1.5" />
+      <path d="M16 8V4H4v12h4" />
+    </>
+  ),
+  share: () => <path d="M12 15V3m-5 5 5-5 5 5M5 13v7h14v-7" />,
+  edit: () => <path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" />,
+  sort: () => <path d="M8 4v16m-4-4 4 4 4-4M16 20V4m-4 4 4-4 4 4" />,
+  grip: () => <path d="M6 9h12M6 15h12" />,
+  check: () => <path d="m5 12 5 5 9-10" />,
 } satisfies Record<string, () => JSX.Element>;
 
 export type IconName = keyof typeof paths;

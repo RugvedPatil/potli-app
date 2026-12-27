@@ -1,13 +1,36 @@
+import { createSignal } from "solid-js";
+import { exportBackup, restoreBackup } from "../lib/api";
 import { back } from "../lib/nav";
-import { prefs, setPref } from "../lib/prefs";
-import { showError } from "../lib/store";
+import { run, showNotice } from "../lib/store";
+import { forgetThumbs } from "../lib/thumbs";
+import ConfirmButton from "../components/ConfirmButton";
 import Icon from "../components/Icon";
-import Toggle from "../components/Toggle";
 
-// Page only. Saving and restoring need an Android file picker (own Kotlin
-// code, planned); until then the actions say so instead of pretending to work.
+// A JSON file for now, to ease development; a custom format comes later.
+// Pictures are left out: Link previews can fetch them again.
 export default function Backup() {
-  const notYet = () => showError("Backup is not built yet");
+  const [busy, setBusy] = createSignal(false);
+
+  const save = async () => {
+    if (busy()) return;
+    setBusy(true);
+    const day = new Date().toISOString().slice(0, 10);
+    const saved = await run(() => exportBackup(`potli-backup-${day}.json`));
+    setBusy(false);
+    if (saved) showNotice("Backup saved");
+  };
+
+  const restore = async () => {
+    if (busy()) return;
+    setBusy(true);
+    const summary = await run(restoreBackup);
+    setBusy(false);
+    if (!summary) return;
+    forgetThumbs();
+    const links = summary.links === 1 ? "1 link" : `${summary.links} links`;
+    const potlis = summary.potlis === 1 ? "1 potli" : `${summary.potlis} potlis`;
+    showNotice(`Restored ${potlis} and ${links}`);
+  };
 
   return (
     <main class="screen">
@@ -22,36 +45,35 @@ export default function Backup() {
 
       <ul class="settings">
         <li>
-          <button type="button" class="setting" onClick={notYet}>
+          <button type="button" class="setting" disabled={busy()} onClick={() => void save()}>
             <div>
               <span class="setting-title">Save a backup file</span>
-              <span class="setting-sub">All potlis and links in one file</span>
+              <span class="setting-sub">All potlis, groups and links in one file</span>
             </div>
           </button>
         </li>
         <li>
-          <button type="button" class="setting" onClick={notYet}>
+          <ConfirmButton
+            class="setting danger-row"
+            confirm={
+              <div>
+                <span class="setting-title">Tap again to replace everything</span>
+                <span class="setting-sub">You will pick the file next</span>
+              </div>
+            }
+            onConfirm={() => void restore()}
+          >
             <div>
               <span class="setting-title">Restore from a file</span>
               <span class="setting-sub">Replaces everything in Potli now</span>
             </div>
-          </button>
-        </li>
-        <li class="setting">
-          <div>
-            <span class="setting-title">Include pictures</span>
-            <span class="setting-sub">Makes the file bigger</span>
-          </div>
-          <Toggle
-            label="Include pictures"
-            checked={prefs().backupPictures}
-            onChange={(v) => setPref("backupPictures", v)}
-          />
+          </ConfirmButton>
         </li>
       </ul>
 
       <p class="footnote">
-        Backup files are not encrypted. Anyone who has the file can read your links.
+        Pictures are not in the backup; fetch them again from Link previews. Backup files are not
+        encrypted. Anyone who has the file can read your links.
       </p>
     </main>
   );

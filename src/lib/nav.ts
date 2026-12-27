@@ -12,10 +12,16 @@ export type Screen =
   | { name: "search" }
   | { name: "settings" }
   | { name: "previews" }
-  | { name: "backup" };
+  | { name: "backup" }
+  | { name: "vault" }
+  /** New link form; `url` and `title` arrive from Share → Potli. */
+  | { name: "new-link"; potliId: number; url?: string; title?: string }
+  | { name: "rearrange"; potliId: number }
+  | { name: "rearrange-potlis" };
 
 const [stack, setStack] = createSignal<Screen[]>([{ name: "home" }]);
 const handlers: (() => void)[] = [];
+let afterBack: (() => void) | undefined;
 
 history.replaceState({ depth: 0 }, "");
 
@@ -28,7 +34,19 @@ window.addEventListener("popstate", (e: PopStateEvent) => {
       ? state.depth
       : 0;
   while (handlers.length > depth) handlers.pop()?.();
+  const next = afterBack;
+  afterBack = undefined;
+  next?.();
 });
+
+/**
+ * Close the top layer, then run `next` once history has settled. Swapping one
+ * sheet for another this way keeps history and the stack in step.
+ */
+export function backThen(next: () => void) {
+  afterBack = next;
+  back();
+}
 
 export function pushBack(onBack: () => void) {
   handlers.push(onBack);
