@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Row, params};
 
 use crate::db::now;
-use crate::models::{NewPotli, Potli};
+use crate::models::{NewPotli, Potli, Totals};
 use crate::validate::{self, MAX_COLOR, MAX_EMOJI, MAX_NAME};
 use crate::{Error, Result};
 
@@ -32,6 +32,23 @@ pub fn list(conn: &Connection) -> Result<Vec<Potli>> {
     let mut stmt = conn.prepare(&format!("{SELECT} ORDER BY p.position, p.id"))?;
     let rows = stmt.query_map([], from_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Sums for one gallery tab: `group_id` None is the All tab. Priced photos
+/// count like links; notes never carry a price.
+pub fn totals(conn: &Connection, potli_id: i64, group_id: Option<i64>) -> Result<Totals> {
+    let (total, bought): (f64, f64) = conn.query_row(
+        "SELECT COALESCE(SUM(CAST(price AS REAL)), 0.0),
+                COALESCE(SUM(CASE WHEN done = 1 THEN CAST(price AS REAL) END), 0.0)
+         FROM links WHERE potli_id = ?1 AND (?2 IS NULL OR group_id = ?2)",
+        params![potli_id, group_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(Totals {
+        total,
+        bought,
+        left: total - bought,
+    })
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Potli> {
@@ -131,7 +148,7 @@ mod tests {
     use super::*;
     use crate::db::open_in_memory;
     use crate::links;
-    use crate::models::NewLink;
+    use crate::models::{Kind, NewLink};
 
     fn new(name: &str) -> NewPotli {
         NewPotli {
@@ -174,6 +191,7 @@ mod tests {
         links::add(
             &conn,
             &NewLink {
+                kind: crate::models::Kind::Link,
                 potli_id: p.id,
                 group_id: None,
                 url: "https://a.com".into(),
@@ -195,6 +213,7 @@ mod tests {
     fn totals_sum_prices_and_bought() {
         let conn = open_in_memory().unwrap();
         let mk = |url: &str, price: Option<&str>| NewLink {
+            kind: crate::models::Kind::Link,
             potli_id: INBOX_ID,
             group_id: None,
             url: url.into(),
@@ -210,6 +229,36 @@ mod tests {
         assert_eq!(inbox.total, 6949.5);
         assert_eq!(inbox.bought, 549.5);
         assert_eq!(inbox.link_count, 3);
+    }
+
+    #[test]
+    fn totals_per_tab_count_priced_photos_not_notes() {
+        let mut conn = open_in_memory().unwrap();
+        let item = |kind, price: Option<&str>, group_id| NewLink {
+            kind,
+            potli_id: INBOX_ID,
+            group_id,
+            url: "https://a.com".into(),
+            title: Some("t".into()),
+            note: Some("text".into()),
+            price: price.map(Into::into),
+        };
+        let g = crate::groups::create(&mut conn, INBOX_ID, "Gifts", &[]).unwrap();
+        links::add(&conn, &item(Kind::Link, Some("100"), None)).unwrap();
+        let photo = links::add(&conn, &item(Kind::Photo, Some("40"), Some(g.id))).unwrap();
+        links::add(&conn, &item(Kind::Photo, None, Some(g.id))).unwrap();
+        // A price sent with a note is dropped, never totalled.
+        let note = links::add(&conn, &item(Kind::Note, Some("999"), Some(g.id))).unwrap();
+        assert_eq!(note.price, None);
+        links::set_done(&conn, photo.id, true).unwrap();
+
+        let all = totals(&conn, INBOX_ID, None).unwrap();
+        assert_eq!((all.total, all.bought, all.left), (140.0, 40.0, 100.0));
+        let gifts = totals(&conn, INBOX_ID, Some(g.id)).unwrap();
+        assert_eq!((gifts.total, gifts.bought, gifts.left), (40.0, 40.0, 0.0));
+        // Home's totals agree with the All tab.
+        let inbox = get(&conn, INBOX_ID).unwrap();
+        assert_eq!((inbox.total, inbox.bought), (140.0, 40.0));
     }
 
     #[test]
@@ -233,6 +282,7 @@ mod tests {
         links::add(
             &conn,
             &NewLink {
+                kind: crate::models::Kind::Link,
                 potli_id: p.id,
                 group_id: None,
                 url: "https://a.com".into(),

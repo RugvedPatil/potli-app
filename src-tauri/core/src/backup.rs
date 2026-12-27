@@ -8,8 +8,9 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::db::now;
+use crate::models::Kind;
 use crate::potlis::INBOX_ID;
-use crate::validate::{self, MAX_COLOR, MAX_EMOJI, MAX_NAME, MAX_NOTE, MAX_TITLE};
+use crate::validate::{self, MAX_COLOR, MAX_EMOJI, MAX_NAME};
 use crate::{Error, Result, groups, links, potlis};
 
 const APP: &str = "potli";
@@ -55,6 +56,9 @@ pub struct BackupGroup {
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupLink {
+    /// Backups from before photos and notes have none: those are links.
+    #[serde(default)]
+    pub kind: Kind,
     pub url: String,
     pub title: Option<String>,
     pub note: Option<String>,
@@ -82,6 +86,7 @@ fn snapshot(conn: &Connection) -> Result<Backup> {
     for p in potlis::list(conn)? {
         let all = links::list(conn, p.id)?;
         let to_backup = |l: &crate::models::Link| BackupLink {
+            kind: l.kind,
             url: l.url.clone(),
             title: l.title.clone(),
             note: l.note.clone(),
@@ -163,11 +168,11 @@ pub fn restore(conn: &mut Connection, json: &str) -> Result<RestoreSummary> {
         let mut link_pos = 0i64;
         let mut insert = |l: &BackupLink, group_id: Option<i64>| -> Result<()> {
             tx.execute(
-                "INSERT INTO links (potli_id, group_id, url, title, note, price, price_at, done, position, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO links (potli_id, group_id, url, title, note, price, price_at, done, position, created_at, kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     potli_id, group_id, l.url, l.title, l.note, l.price, l.price_at, l.done, link_pos,
-                    l.created_at
+                    l.created_at, l.kind
                 ],
             )?;
             link_pos += 1;
@@ -236,10 +241,14 @@ fn checked(mut b: Backup) -> Result<Backup> {
 }
 
 fn check_link(l: &mut BackupLink) -> Result<()> {
-    l.url = validate::url(&l.url)?;
-    l.title = validate::optional("Title", l.title.as_deref(), MAX_TITLE)?;
-    l.note = validate::optional("Note", l.note.as_deref(), MAX_NOTE)?;
-    l.price = validate::price(l.price.as_deref())?;
+    // The same rules as saving an item of that kind.
+    (l.url, l.title, l.note, l.price) = links::fields(
+        l.kind,
+        &l.url,
+        l.title.as_deref(),
+        l.note.as_deref(),
+        l.price.as_deref(),
+    )?;
     if l.price.is_none() {
         l.price_at = None;
     }
@@ -266,6 +275,7 @@ mod tests {
             links::add(
                 conn,
                 &NewLink {
+                    kind: crate::models::Kind::Link,
                     potli_id,
                     group_id: None,
                     url: url.into(),
@@ -281,9 +291,51 @@ mod tests {
         let a = add(conn, goa.id, "https://a.com", Some("6400"));
         add(conn, goa.id, "https://b.com", None);
         links::set_done(conn, a, true).unwrap();
+        for (kind, title, price) in [
+            (Kind::Photo, "Beach hut", Some("1200")),
+            (Kind::Note, "Packing", None),
+        ] {
+            links::add(
+                conn,
+                &NewLink {
+                    kind,
+                    potli_id: goa.id,
+                    group_id: None,
+                    url: String::new(),
+                    title: Some(title.into()),
+                    note: Some("towel, hat".into()),
+                    price: price.map(Into::into),
+                },
+            )
+            .unwrap();
+        }
         let g = groups::create(conn, goa.id, "Stay", &[a]).unwrap();
         groups::set_collapsed(conn, g.id, true).unwrap();
         potlis::rename(conn, INBOX_ID, "My inbox").unwrap();
+    }
+
+    #[test]
+    fn backups_from_before_items_restore_as_links() {
+        let mut src = open_in_memory().unwrap();
+        fill(&mut src);
+        let mut old: serde_json::Value = serde_json::from_str(&export(&src).unwrap()).unwrap();
+        for p in old["potlis"].as_array_mut().unwrap() {
+            let links = p["links"].as_array_mut().unwrap();
+            links.retain(|l| l["kind"] == "link");
+            for l in links {
+                l.as_object_mut().unwrap().remove("kind");
+            }
+        }
+        let mut dst = open_in_memory().unwrap();
+        restore(&mut dst, &old.to_string()).unwrap();
+        let restored = snapshot(&dst).unwrap();
+        let kinds: Vec<Kind> = restored
+            .potlis
+            .iter()
+            .flat_map(|p| p.links.iter().chain(p.groups.iter().flat_map(|g| &g.links)))
+            .map(|l| l.kind)
+            .collect();
+        assert_eq!(kinds, vec![Kind::Link; 3]);
     }
 
     #[test]
@@ -296,6 +348,7 @@ mod tests {
         links::add(
             &dst,
             &NewLink {
+                kind: crate::models::Kind::Link,
                 potli_id: INBOX_ID,
                 group_id: None,
                 url: "https://old.com".into(),
@@ -310,7 +363,7 @@ mod tests {
             summary,
             RestoreSummary {
                 potlis: 2,
-                links: 3
+                links: 5
             }
         );
 
