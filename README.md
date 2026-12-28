@@ -1,4 +1,4 @@
-# Potli
+# <img src="public/favicon.svg" alt="" width="40" height="40" align="center"> Potli
 
 Private, offline-first link stash for Android. Save links, group them into potlis, share a potli as plain text.
 
