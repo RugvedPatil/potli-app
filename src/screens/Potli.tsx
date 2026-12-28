@@ -11,6 +11,7 @@ import {
   onCleanup,
 } from "solid-js";
 import {
+  copyPhoto,
   copyText,
   errorMessage,
   getPotli,
@@ -23,18 +24,21 @@ import {
   relockPotli,
   sharePhoto,
   touchLock,
+  updateLink,
 } from "../lib/api";
 import { domain, initial, money, priceText, savedOn } from "../lib/format";
 import { lastSelected, lastTab, rememberSelected, rememberTab } from "../lib/gallery";
 import { back, go, screen } from "../lib/nav";
-import { currency, prefs } from "../lib/prefs";
+import { currency, prefs, setPref } from "../lib/prefs";
 import { revision, run, showError, showNotice } from "../lib/store";
+import { plainNote, toggleCheck } from "../lib/note";
 import { forgetThumbs, thumbUrl } from "../lib/thumbs";
 import type { Link } from "../lib/types";
 import AddSheet from "../components/AddSheet";
 import Icon from "../components/Icon";
 import LinkEditor from "../components/LinkEditor";
 import LockedPotli from "../components/LockedPotli";
+import NoteText from "../components/NoteText";
 
 type Open = { kind: "none" } | { kind: "edit"; link: Link } | { kind: "add" };
 
@@ -113,24 +117,24 @@ export default function PotliScreen(props: { id: number; itemId?: number }) {
     if (t !== null && groups.state === "ready" && !allGroups().some((g) => g.id === t)) setTab(null);
   });
 
-  // ---- Strip: the item scrolled to the top is the selected one ----
+  // ---- Strip: the item scrolled to the left edge is the selected one ----
   let strip: HTMLOListElement | undefined;
   let spacer: HTMLLIElement | undefined;
   let fromScroll = false;
 
-  const row = () => {
+  const col = () => {
     const tiles = strip?.querySelectorAll<HTMLElement>("[data-tile]");
-    if (!tiles || tiles.length === 0) return 80;
-    return tiles.length > 1 ? tiles[1].offsetTop - tiles[0].offsetTop : tiles[0].offsetHeight;
+    if (!tiles || tiles.length === 0) return 75;
+    return tiles.length > 1 ? tiles[1].offsetLeft - tiles[0].offsetLeft : tiles[0].offsetWidth;
   };
 
-  // Room under the last tile, so it too can scroll up to the top.
+  // Room after the last tile, so it too can scroll to the left edge.
   const fitSpacer = () => {
-    if (strip && spacer) spacer.style.height = `${Math.max(0, strip.clientHeight - row())}px`;
+    if (strip && spacer) spacer.style.width = `${Math.max(0, strip.clientWidth - col())}px`;
   };
 
   const scrollTo = (i: number) => {
-    strip?.scrollTo({ top: i * row(), behavior: reducedMotion() ? "auto" : "smooth" });
+    strip?.scrollTo({ left: i * col(), behavior: reducedMotion() ? "auto" : "smooth" });
   };
 
   let settle: ReturnType<typeof setTimeout> | undefined;
@@ -138,7 +142,7 @@ export default function PotliScreen(props: { id: number; itemId?: number }) {
     clearTimeout(settle);
     settle = setTimeout(() => {
       if (!strip) return;
-      const i = Math.min(items().length - 1, Math.round(strip.scrollTop / row()));
+      const i = Math.min(items().length - 1, Math.round(strip.scrollLeft / col()));
       const item = items()[i];
       if (item && item.id !== selectedId()) {
         fromScroll = true;
@@ -153,9 +157,10 @@ export default function PotliScreen(props: { id: number; itemId?: number }) {
     setSelectedId(item.id);
   };
 
-  // Tap, swipe, tab change or a refreshed list: bring the selection to the top.
+  // Tap, swipe, tab change, a refreshed list or the strip coming back: bring
+  // the selection to the left edge.
   createEffect(
-    on([index, () => items().length], ([i]) => {
+    on([index, () => items().length, () => prefs().showStrip], ([i]) => {
       queueMicrotask(fitSpacer);
       if (fromScroll) {
         fromScroll = false;
@@ -165,7 +170,8 @@ export default function PotliScreen(props: { id: number; itemId?: number }) {
     }),
   );
 
-  // Observed when the strip appears: a locked potli shows it only once open.
+  // Observed when the strip appears: a locked potli shows it only once open,
+  // and the arrow can hide and show it.
   const observer = new ResizeObserver(fitSpacer);
   onCleanup(() => observer.disconnect());
   onCleanup(() => clearTimeout(settle));
@@ -347,35 +353,7 @@ export default function PotliScreen(props: { id: number; itemId?: number }) {
           </For>
         </nav>
 
-        <div class="gallery-body">
-          <ol
-            class="gallery-strip"
-            ref={(el) => {
-              strip = el;
-              observer.observe(el);
-            }}
-            onScroll={onScroll}
-            aria-label="Items"
-          >
-            <For each={items()}>
-              {(l, i) => (
-                <li data-tile>
-                  <button
-                    type="button"
-                    class="gallery-tile"
-                    classList={{ selected: l.id === selected()?.id, bought: l.done }}
-                    aria-label={l.title ?? (l.kind === "link" ? domain(l.url) : l.kind)}
-                    aria-current={l.id === selected()?.id}
-                    onClick={() => select(i())}
-                  >
-                    <TileFace link={l} />
-                  </button>
-                </li>
-              )}
-            </For>
-            <li class="gallery-spacer" ref={spacer} aria-hidden="true" />
-          </ol>
-
+        <div class="gallery-body" classList={{ "strip-hidden": !prefs().showStrip }}>
           <section
             class="gallery-preview"
             style={{ transform: dragX() ? `translateX(${dragX()}px)` : undefined }}
@@ -399,6 +377,47 @@ export default function PotliScreen(props: { id: number; itemId?: number }) {
               {(l) => <Preview link={l} readOnly={locked()} onEdit={() => edit(l)} />}
             </Show>
           </section>
+
+          <div class="gallery-strip-wrap" classList={{ hidden: !prefs().showStrip }}>
+            <button
+              type="button"
+              class="strip-toggle"
+              aria-label={prefs().showStrip ? "Hide thumbnails" : "Show thumbnails"}
+              aria-expanded={prefs().showStrip}
+              onClick={() => setPref("showStrip", !prefs().showStrip)}
+            >
+              <Icon name={prefs().showStrip ? "down" : "up"} size={20} />
+            </button>
+            <Show when={prefs().showStrip}>
+              <ol
+                class="gallery-strip"
+                ref={(el) => {
+                  strip = el;
+                  observer.observe(el);
+                }}
+                onScroll={onScroll}
+                aria-label="Items"
+              >
+                <For each={items()}>
+                  {(l, i) => (
+                    <li data-tile>
+                      <button
+                        type="button"
+                        class="gallery-tile"
+                        classList={{ selected: l.id === selected()?.id, bought: l.done }}
+                        aria-label={l.title ?? (l.kind === "link" ? domain(l.url) : l.kind)}
+                        aria-current={l.id === selected()?.id}
+                        onClick={() => select(i())}
+                      >
+                        <TileFace link={l} />
+                      </button>
+                    </li>
+                  )}
+                </For>
+                <li class="gallery-spacer" ref={spacer} aria-hidden="true" />
+              </ol>
+            </Show>
+          </div>
         </div>
 
         <Show when={!locked()}>
@@ -462,7 +481,7 @@ function Face(props: { link: Link; picture: string | undefined }) {
   return (
     <Switch>
       <Match when={props.link.kind === "note"}>
-        <span class="tile-note">{props.link.title ?? props.link.note ?? ""}</span>
+        <span class="tile-note">{props.link.title ?? plainNote(props.link.note ?? "")}</span>
       </Match>
       <Match when={props.picture}>
         {(src) => <img class="tile-pic" src={src()} alt="" decoding="async" />}
@@ -474,7 +493,11 @@ function Face(props: { link: Link; picture: string | undefined }) {
   );
 }
 
-/** `readOnly`: a locked potli shows its items but offers no edit, share or copy. */
+/**
+ * `readOnly`: a locked potli's items can't be changed, so no Edit and no
+ * ticking. Copy and Share stay: the lock keeps the data encrypted on the
+ * phone, it does not stop the user taking an item out on purpose.
+ */
 function Preview(props: { link: Link; readOnly: boolean; onEdit: () => void }) {
   return (
     <Switch>
@@ -491,15 +514,38 @@ function Preview(props: { link: Link; readOnly: boolean; onEdit: () => void }) {
   );
 }
 
-function EditButton(props: { readOnly: boolean; onEdit: () => void }) {
+/** The buttons floating at the top right of the preview. */
+function Floating(props: {
+  readOnly: boolean;
+  onEdit: () => void;
+  onCopy: () => void;
+  copyLabel: string;
+  onShare?: () => void;
+}) {
   return (
-    <Show when={!props.readOnly}>
-    <button type="button" class="preview-btn" onClick={() => props.onEdit()}>
-      <Icon name="edit" size={20} /> Edit
-    </button>
-    </Show>
+    <div class="preview-float">
+      <Show when={!props.readOnly}>
+        <button type="button" class="float-btn" aria-label="Edit" onClick={() => props.onEdit()}>
+          <Icon name="edit" size={20} />
+        </button>
+      </Show>
+      <button type="button" class="float-btn" aria-label={props.copyLabel} onClick={() => props.onCopy()}>
+        <Icon name="copy" size={20} />
+      </button>
+      <Show when={props.onShare}>
+        {(share) => (
+          <button type="button" class="float-btn" aria-label="Share" onClick={() => share()()}>
+            <Icon name="share" size={20} />
+          </button>
+        )}
+      </Show>
+    </div>
   );
 }
+
+const copied = async (text: string, notice: string) => {
+  if ((await run(() => copyText(text))) !== undefined) showNotice(notice);
+};
 
 function LinkPreview(props: { link: Link; readOnly: boolean; onEdit: () => void }) {
   const picture = usePicture(() => props.link);
@@ -515,25 +561,32 @@ function LinkPreview(props: { link: Link; readOnly: boolean; onEdit: () => void 
         <div class="preview-details">
           <h2 class="preview-name">{props.link.title ?? domain(props.link.url)}</h2>
           <p class="preview-site">{domain(props.link.url)}</p>
-          <Show when={props.link.price}>
-            {(price) => (
-              <>
-                <p class="preview-price">{priceText(price())}</p>
-                <Show when={props.link.priceAt}>
-                  {(at) => <p class="preview-when">Price on {savedOn(at())}</p>}
-                </Show>
-              </>
-            )}
-          </Show>
+          <div class="preview-buy">
+            <div>
+              <Show when={props.link.price}>
+                {(price) => (
+                  <>
+                    <p class="preview-price">{priceText(price())}</p>
+                    <Show when={props.link.priceAt}>
+                      {(at) => <p class="preview-when">Price on {savedOn(at())}</p>}
+                    </Show>
+                  </>
+                )}
+              </Show>
+            </div>
+            <button type="button" class="preview-btn primary" onClick={open}>
+              <Icon name="open" size={20} /> Open link
+            </button>
+          </div>
           <Show when={props.link.note}>{(n) => <p class="preview-note">{n()}</p>}</Show>
         </div>
       </div>
-      <div class="preview-actions">
-        <EditButton readOnly={props.readOnly} onEdit={props.onEdit} />
-        <button type="button" class="preview-btn primary" onClick={open}>
-          <Icon name="open" size={20} /> Open link
-        </button>
-      </div>
+      <Floating
+        readOnly={props.readOnly}
+        onEdit={props.onEdit}
+        copyLabel="Copy link"
+        onCopy={() => void copied(props.link.url, "Link copied")}
+      />
     </>
   );
 }
@@ -541,6 +594,13 @@ function LinkPreview(props: { link: Link; readOnly: boolean; onEdit: () => void 
 function PhotoPreview(props: { link: Link; readOnly: boolean; onEdit: () => void }) {
   const picture = usePicture(() => props.link);
   const share = () => void run(() => sharePhoto(props.link.id));
+  const copy = async () => {
+    const ok = await run(async () => {
+      await copyPhoto(props.link.id);
+      return true;
+    });
+    if (ok) showNotice("Photo copied");
+  };
   return (
     <>
       <div class="preview-photo">
@@ -551,37 +611,50 @@ function PhotoPreview(props: { link: Link; readOnly: boolean; onEdit: () => void
         <p class="preview-site">{savedOn(props.link.createdAt)}</p>
         <Show when={props.link.price}>{(price) => <p class="preview-price">{priceText(price())}</p>}</Show>
       </div>
-      <div class="preview-actions">
-        <EditButton readOnly={props.readOnly} onEdit={props.onEdit} />
-        <Show when={!props.readOnly}>
-          <button type="button" class="preview-btn primary" onClick={share}>
-            <Icon name="share" size={20} /> Share
-          </button>
-        </Show>
-      </div>
+      <Floating
+        readOnly={props.readOnly}
+        onEdit={props.onEdit}
+        copyLabel="Copy photo"
+        onCopy={() => void copy()}
+        onShare={share}
+      />
     </>
   );
 }
 
 function NotePreview(props: { link: Link; readOnly: boolean; onEdit: () => void }) {
-  const copy = async () => {
-    const text = [props.link.title, props.link.note].filter(Boolean).join("\n\n");
-    if ((await run(() => copyText(text))) !== undefined) showNotice("Copied");
+  const text = () => [props.link.title, props.link.note].filter(Boolean).join("\n\n");
+  // Ticking a box rewrites that one line of the note and saves it.
+  const toggle = (line: number) => {
+    const l = props.link;
+    const note = toggleCheck(l.note ?? "", line);
+    if (note === l.note) return;
+    void run(() =>
+      updateLink(l.id, {
+        potliId: l.potliId,
+        groupId: l.groupId,
+        url: l.url,
+        title: l.title,
+        note,
+        price: l.price,
+        done: l.done,
+      }),
+    );
   };
   return (
     <>
       <div class="preview-scroll preview-note-body">
         <Show when={props.link.title}>{(t) => <h2 class="note-title">{t()}</h2>}</Show>
-        <Show when={props.link.note}>{(n) => <p class="note-text">{n()}</p>}</Show>
-      </div>
-      <div class="preview-actions">
-        <EditButton readOnly={props.readOnly} onEdit={props.onEdit} />
-        <Show when={!props.readOnly}>
-          <button type="button" class="preview-btn primary" onClick={() => void copy()}>
-            <Icon name="copy" size={20} /> Copy
-          </button>
+        <Show when={props.link.note}>
+          {(n) => <NoteText text={n()} onToggle={props.readOnly ? undefined : toggle} />}
         </Show>
       </div>
+      <Floating
+        readOnly={props.readOnly}
+        onEdit={props.onEdit}
+        copyLabel="Copy note"
+        onCopy={() => void copied(text(), "Copied")}
+      />
     </>
   );
 }

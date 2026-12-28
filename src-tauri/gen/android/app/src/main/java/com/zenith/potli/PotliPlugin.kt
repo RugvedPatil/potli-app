@@ -116,13 +116,11 @@ class PotliPlugin(private val activity: Activity) : Plugin(activity) {
     val file = File(args.getString("path", "") ?: "").canonicalFile
     val mime = args.getString("mime", "image/jpeg") ?: "image/jpeg"
     val text = args.getString("text", null)
-    // Only the share folder: nothing else in the app may leave through here.
-    val allowed = File(activity.cacheDir, "share").canonicalFile
-    if (file.parentFile != allowed || !file.isFile || !mime.startsWith("image/")) {
+    val uri = shareUri(file, mime)
+    if (uri == null) {
       invoke.reject("Could not share that photo")
       return
     }
-    val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
     val send = Intent(Intent.ACTION_SEND)
       .setType(mime)
       .putExtra(Intent.EXTRA_STREAM, uri)
@@ -132,6 +130,32 @@ class PotliPlugin(private val activity: Activity) : Plugin(activity) {
     if (!text.isNullOrBlank()) send.putExtra(Intent.EXTRA_TEXT, text)
     activity.startActivity(Intent.createChooser(send, null))
     invoke.resolve()
+  }
+
+  /**
+   * Puts a picture on the clipboard as a content URI. The clipboard grants
+   * read access to whichever app pastes it, so no permission is needed.
+   */
+  @Command
+  fun copyImage(invoke: Invoke) {
+    val args = invoke.getArgs()
+    val file = File(args.getString("path", "") ?: "").canonicalFile
+    val mime = args.getString("mime", "image/jpeg") ?: "image/jpeg"
+    val uri = shareUri(file, mime)
+    if (uri == null) {
+      invoke.reject("Could not copy that photo")
+      return
+    }
+    val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newUri(activity.contentResolver, "Photo", uri))
+    invoke.resolve()
+  }
+
+  /** Only the share folder: nothing else in the app may leave through here. */
+  private fun shareUri(file: File, mime: String): android.net.Uri? {
+    val allowed = File(activity.cacheDir, "share").canonicalFile
+    if (file.parentFile != allowed || !file.isFile || !mime.startsWith("image/")) return null
+    return FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
   }
 
   /** `source`: gallery, camera or clipboard. Resolves `{path}`, null if cancelled. */

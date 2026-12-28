@@ -42,6 +42,7 @@ const paths = {
   close: () => <path d="M6 6l12 12M18 6 6 18" />,
   refresh: () => <path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5" />,
   down: () => <path d="m6 9 6 6 6-6" />,
+  up: () => <path d="m6 15 6-6 6 6" />,
   paste: () => (
     <>
       <rect x="5" y="4" width="14" height="17" rx="1.5" />

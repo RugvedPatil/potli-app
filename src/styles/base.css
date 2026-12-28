@@ -1243,26 +1243,50 @@ textarea::placeholder {
   border-bottom-color: var(--accent);
 }
 
+/* Preview on top, the thumbnail strip along the bottom. */
 .gallery-body {
   flex: 1;
   min-height: 0;
   display: flex;
+  flex-direction: column;
+}
+
+.gallery-strip-wrap {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-bottom: var(--space-3);
+}
+
+.gallery-strip-wrap.hidden {
+  padding-bottom: 0;
+}
+
+.strip-toggle {
+  display: grid;
+  place-items: center;
+  width: 96px;
+  height: 32px;
+  color: var(--muted);
 }
 
 .gallery-strip {
-  flex: none;
-  width: 92px;
-  overflow-y: auto;
+  align-self: stretch;
+  display: flex;
+  overflow-x: auto;
   scrollbar-width: none;
-  scroll-snap-type: y mandatory;
-  border-right: 1px solid var(--rule);
-  padding: var(--space-2) 0 0;
+  scroll-snap-type: x mandatory;
+  padding: 0 0 0 var(--space-2);
+}
+
+.gallery-strip > li {
+  flex: none;
 }
 
 .gallery-strip > li[data-tile] {
   scroll-snap-align: start;
-  scroll-margin-top: var(--space-2);
-  padding: 0 0 var(--space-2) var(--space-2);
+  scroll-margin-left: var(--space-2);
 }
 
 .gallery-tile {
@@ -1334,13 +1358,33 @@ textarea::placeholder {
 }
 
 .gallery-preview {
+  position: relative;
   flex: 1;
-  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   /* Vertical scrolling stays native; sideways drags become swipes. */
   touch-action: pan-y;
   transition: transform 160ms ease-out;
+}
+
+/* Edit, copy and share float over the picture, top right. */
+.preview-float {
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-4);
+  display: flex;
+  gap: var(--space-2);
+}
+
+.float-btn {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--text);
 }
 
 .preview-scroll {
@@ -1356,17 +1400,22 @@ textarea::placeholder {
 }
 
 .preview-picture {
-  height: 232px;
+  height: 290px;
   background: var(--surface-2);
   display: grid;
   place-items: center;
   overflow: hidden;
 }
 
+.strip-hidden .preview-picture {
+  height: 374px;
+}
+
 .preview-picture img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  /* Shop pictures are often tall products on white: show all of it, not a crop. */
+  object-fit: contain;
 }
 
 .preview-letter {
@@ -1404,14 +1453,153 @@ textarea::placeholder {
   font-size: 1rem;
 }
 
+/* Price on the left, Open link on the right. */
+.preview-buy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+.preview-buy .preview-btn {
+  flex: none;
+  padding: 0 var(--space-5);
+}
+
 .preview-price {
-  margin: var(--space-4) 0 0;
+  margin: 0;
   font-size: 1.5rem;
   font-weight: 600;
 }
 
 .preview-details.compact .preview-price {
-  margin-top: var(--space-1);
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-lg);
+}
+
+.preview-when {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.preview-note {
+  margin: var(--space-4) 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.preview-photo {
+  flex: 1;
+  min-height: 0;
+  background: var(--surface-2);
+}
+
+.preview-photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.preview-note-body {
+  padding: var(--space-6) var(--space-4);
+}
+
+/* Clear of the floating buttons beside it. */
+.note-title {
+  margin: 0 0 var(--space-4);
+  padding-right: 112px;
+  color: var(--accent);
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.21;
+  overflow-wrap: anywhere;
+}
+
+.note-text {
+  font-size: 1.125rem;
+  line-height: 1.67;
+  overflow-wrap: anywhere;
+}
+
+/* A note with no title starts beside the buttons: keep its first line clear. */
+.preview-note-body > .note-text:first-child > :first-child {
+  padding-right: 112px;
+}
+
+.note-text > * {
+  margin: 0 0 var(--space-3);
+}
+
+.note-text > :last-child {
+  margin-bottom: 0;
+}
+
+.note-text ul,
+.note-text ol {
+  padding-left: var(--space-6);
+}
+
+.note-heading {
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+h4.note-heading {
+  font-size: 1.125rem;
+}
+
+.note-text code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-family: ui-monospace, monospace;
+  font-size: 0.9em;
+}
+
+.note-text ul.note-checks {
+  padding-left: 0;
+  list-style: none;
+}
+
+.note-checks label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-height: var(--touch);
+  padding: 9px 0;
+  line-height: 1.5;
+}
+
+.note-checks input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+.note-checks li.done span {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.preview-btn {
+  flex: none;
+  padding: 0 var(--space-5);
+}
+
+.preview-price {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.preview-details.compact .preview-price {
+  margin: var(--space-1) 0 0;
   font-size: var(--text-lg);
 }
 
@@ -1459,13 +1647,6 @@ textarea::placeholder {
   line-height: 1.67;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.preview-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
 }
 
 .preview-btn {

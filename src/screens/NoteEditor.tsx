@@ -85,6 +85,9 @@ export default function NoteEditor(props: { potliId: number; groupId: number | n
               onInput={(e) => setText(e.currentTarget.value)}
             />
           </div>
+          <p class="field-hint">
+            # Heading · - List · 1. Numbered · - [ ] To do · **bold** · *italic*
+          </p>
           <PlaceFields potliId={potliId()} groupId={groupId()} onPotli={setPotliId} onGroup={setGroupId} />
           <Show when={editing}>
             <DeleteButton class="block-btn danger" onDelete={() => void remove()}>

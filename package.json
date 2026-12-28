@@ -10,6 +10,7 @@
     "serve": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "cd src-tauri && cargo test --locked --offline -p potli-core",
+    "test:ui": "bun test src",
     "tauri": "tauri"
   },
   "license": "UNLICENSED",

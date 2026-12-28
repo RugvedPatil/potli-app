@@ -20,6 +20,8 @@ export interface Prefs {
   /** Off by default: fetching contacts the link's site (CLAUDE.md section 5). */
   fetchPreviews: boolean;
   backupPictures: boolean;
+  /** The gallery's thumbnail strip, shown or hidden with its arrow. */
+  showStrip: boolean;
 }
 
 const KEY = "potli.prefs.v1";
@@ -29,6 +31,7 @@ const DEFAULTS: Prefs = {
   currency: "INR",
   fetchPreviews: false,
   backupPictures: false,
+  showStrip: true,
 };
 
 function load(): Prefs {
@@ -44,6 +47,7 @@ function load(): Prefs {
         : DEFAULTS.currency,
       fetchPreviews: r.fetchPreviews === true,
       backupPictures: r.backupPictures === true,
+      showStrip: r.showStrip !== false,
     };
   } catch {
     // Corrupt prefs are not worth an error screen; fall back to defaults.

@@ -167,6 +167,15 @@ pub async fn list_groups(
 
 /// A picture's bytes, decrypted first if its potli is locked (and open).
 pub async fn image(app: &AppHandle, state: &AppState, link_id: i64) -> Result<Vec<u8>, Error> {
+    Ok(picture(app, state, link_id).await?.1)
+}
+
+/// A picture's type and bytes, decrypted first if its potli is locked (and open).
+pub async fn picture(
+    app: &AppHandle,
+    state: &AppState,
+    link_id: i64,
+) -> Result<(String, Vec<u8>), Error> {
     let (sealed, record) = {
         let conn = lock(state)?;
         match core_lock::sealed_image(&conn, link_id)? {
@@ -175,9 +184,7 @@ pub async fn image(app: &AppHandle, state: &AppState, link_id: i64) -> Result<Ve
                 (Some((potli_id, part)), Some(record))
             }
             None => {
-                let (_mime, bytes) =
-                    potli_core::preview::store::image(&conn, link_id)?.ok_or(Error::NotFound)?;
-                return Ok(bytes);
+                return potli_core::preview::store::image(&conn, link_id)?.ok_or(Error::NotFound);
             }
         }
     };
@@ -193,7 +200,25 @@ pub async fn image(app: &AppHandle, state: &AppState, link_id: i64) -> Result<Ve
     )
     .await?;
     let data = plain.into_iter().next().ok_or(Error::NotFound)?;
-    Ok(core_lock::open_image(&data)?.1)
+    core_lock::open_image(&data)
+}
+
+/// One item, opened if its potli is locked: a locked row keeps no kind or title.
+pub async fn item(app: &AppHandle, state: &AppState, link_id: i64) -> Result<Link, Error> {
+    let (item, locked) = {
+        let conn = lock(state)?;
+        let item = links::get(&conn, link_id)?;
+        let locked = core_lock::is_locked(&conn, item.potli_id)?;
+        (item, locked)
+    };
+    if !locked {
+        return Ok(item);
+    }
+    list_links(app, state, item.potli_id)
+        .await?
+        .into_iter()
+        .find(|l| l.id == link_id)
+        .ok_or(Error::NotFound)
 }
 
 #[tauri::command]

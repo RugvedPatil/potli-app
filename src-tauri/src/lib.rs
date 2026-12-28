@@ -78,6 +78,7 @@ pub fn run() {
             commands::device::export_backup,
             commands::device::restore_backup,
             commands::device::share_photo,
+            commands::device::copy_photo,
         ])
         .run(tauri::generate_context!());
 

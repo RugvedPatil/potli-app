@@ -34,6 +34,8 @@ export const potliTotals = (potliId: number, groupId: number | null) =>
   invoke<Totals>("potli_totals", { potliId, groupId });
 /** Android share sheet with the photo's picture and caption. */
 export const sharePhoto = (id: number) => invoke<void>("share_photo", { id });
+/** Puts the photo on the clipboard as a picture, for pasting into another app. */
+export const copyPhoto = (id: number) => invoke<void>("copy_photo", { id });
 export const createPotli = (input: NewPotli) => invoke<Potli>("create_potli", { input });
 export const renamePotli = (id: number, name: string) =>
   invoke<Potli>("rename_potli", { id, name });

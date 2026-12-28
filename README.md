@@ -15,6 +15,7 @@ No account. No cloud. No tracking.
 - **Potlis (groups):** create, rename, reorder, delete; each has an emoji and colour
 - **Link details:** title, note, optional price, done/bought tick
 - **Photos and text notes:** keep a photo (caption, optional price) or a note next to links in a potli; a photo is a resized copy and the original is never touched
+- **Note formatting:** `# heading`, `- bullets`, `1. numbers`, `- [ ] checklists` (tap to tick), `**bold**`, `*italic*`, `` `code` ``
 - **Inbox:** default potli for links saved without a group
 - **Search:** across titles, URLs and notes
 - **Export:** turn a potli into text, then copy it or send it through the share sheet
@@ -65,7 +66,7 @@ potli-app/
 │   ├── App.tsx
 │   ├── screens/
 │   │   ├── Home.tsx              # All potlis
-│   │   ├── Potli.tsx             # Gallery: one potli's items
+│   │   ├── Potli.tsx             # Gallery: preview on top, thumbnail strip below
 │   │   ├── Import.tsx            # Paste, preview, save
 │   │   ├── Search.tsx
 │   │   └── Settings.tsx          # Theme, backup, restore
